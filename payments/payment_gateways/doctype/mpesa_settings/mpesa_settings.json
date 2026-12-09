@@ -7,6 +7,7 @@
  "engine": "InnoDB",
  "field_order": [
   "payment_gateway_name",
+  "company",
   "consumer_key",
   "consumer_secret",
   "initiator_name",
@@ -27,6 +28,14 @@
    "label": "Payment Gateway Name",
    "reqd": 1,
    "unique": 1
+  },
+  {
+   "description": "Company this gateway belongs to. On save, its M-Pesa POS Profile is created or updated.",
+   "fieldname": "company",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Company",
+   "options": "Company"
   },
   {
    "fieldname": "consumer_key",

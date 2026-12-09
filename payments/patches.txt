@@ -5,3 +5,4 @@
 [post_model_sync]
 # Patches added in this section will be executed after doctypes are migrated
 payments.patches.v1_0.migrate_payment_gateway_related_data
+payments.patches.v1_0.set_company_and_pos_profile_on_mpesa_settings

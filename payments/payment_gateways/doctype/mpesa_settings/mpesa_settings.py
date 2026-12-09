@@ -45,9 +45,31 @@ class MpesaSettings(Document):
 			"payment_gateway_enabled", gateway="Mpesa-" + self.payment_gateway_name, payment_channel="Phone"
 		)
 
+		company = self.get_or_default_company()
+
 		# required to fetch the bank account details from the payment gateway account
-		create_mode_of_payment("Mpesa-" + self.payment_gateway_name, payment_type="Phone")
+		create_mode_of_payment(
+			"Mpesa-" + self.payment_gateway_name, payment_type="Phone", company=company
+		)
+
+		if "erpnext" in frappe.get_installed_apps():
+			try:
+				ensure_pos_profile_for_company(company, "Mpesa-" + self.payment_gateway_name)
+			except Exception:
+				# a POS Profile problem must not block saving the gateway itself
+				frappe.log_error(title="M-Pesa POS Profile", message=frappe.get_traceback())
+
 		frappe.db.commit()  # nosemgrep
+
+	def get_or_default_company(self):
+		"""The selected company, falling back to the default company (which is persisted on the doc)."""
+		if self.company:
+			return self.company
+
+		company = frappe.db.get_single_value("Global Defaults", "default_company")
+		if company:
+			self.db_set("company", company)
+		return company
 
 	def request_for_payment(self, **kwargs):
 		args = frappe._dict(kwargs)
@@ -363,11 +385,12 @@ def fetch_param_value(response, key, key_field):
 			return param["Value"]
 
 
-def create_mode_of_payment(gateway, payment_type="General"):
-	with erpnext_app_import_guard():
-		from erpnext import get_default_company
+def create_mode_of_payment(gateway, payment_type="General", company=None):
+	if not company:
+		with erpnext_app_import_guard():
+			from erpnext import get_default_company
 
-	company = get_default_company()
+		company = get_default_company()
 
 	payment_gateway_account = frappe.db.get_value(
 		"Payment Gateway Account",
@@ -398,3 +421,93 @@ def create_mode_of_payment(gateway, payment_type="General"):
 		return mode_of_payment
 	elif mode_of_payment:
 		return frappe.get_doc("Mode of Payment", mode_of_payment)
+
+
+def ensure_pos_profile_for_company(company, mode_of_payment):
+	"""Create the company's M-Pesa POS Profile, or add the mode of payment to an existing one.
+
+	Idempotent: repeated saves never duplicate the profile or its payment method, and an
+	existing profile is never overwritten - only extended when the mode of payment is missing.
+	"""
+	if not company:
+		return
+
+	profile_name = f"{company} M-Pesa"
+
+	if frappe.db.exists("POS Profile", profile_name):
+		profile = frappe.get_doc("POS Profile", profile_name)
+		if not any(row.mode_of_payment == mode_of_payment for row in profile.payments):
+			has_default = any(row.default for row in profile.payments)
+			profile.append(
+				"payments",
+				{
+					"doctype": "POS Payment Method",
+					"mode_of_payment": mode_of_payment,
+					"default": not has_default,
+				},
+			)
+			profile.save(ignore_permissions=True)
+		return profile
+
+	company_defaults = frappe.get_doc("Company", company)
+	warehouse = company_defaults.default_warehouse or frappe.db.get_value(
+		"Warehouse", {"company": company, "is_group": 0, "disabled": 0}, "name"
+	)
+	write_off_account = (
+		frappe.db.get_value(
+			"Account",
+			{
+				"company": company,
+				"is_group": 0,
+				"report_type": "Profit and Loss",
+				"account_name": ["like", "%Write Off%"],
+			},
+			"name",
+		)
+		or company_defaults.default_expense_account
+	)
+
+	missing = [
+		label
+		for label, value in (
+			("warehouse", warehouse),
+			("write off account", write_off_account),
+			("currency", company_defaults.default_currency),
+			("cost center", company_defaults.cost_center),
+		)
+		if not value
+	]
+	if missing:
+		frappe.log_error(
+			title="M-Pesa POS Profile",
+			message=(
+				f"Could not create the POS Profile '{profile_name}' for company {company}: "
+				f"missing {', '.join(missing)}. Set the Company defaults, then save Mpesa Settings again."
+			),
+		)
+		return
+
+	profile = frappe.get_doc(
+		{
+			"doctype": "POS Profile",
+			"name": profile_name,
+			"company": company,
+			"warehouse": warehouse,
+			"currency": company_defaults.default_currency,
+			"income_account": company_defaults.default_income_account,
+			"expense_account": company_defaults.default_expense_account,
+			"cost_center": company_defaults.cost_center,
+			"write_off_account": write_off_account,
+			"write_off_cost_center": company_defaults.cost_center,
+			"write_off_limit": 0,
+			"payments": [
+				{
+					"doctype": "POS Payment Method",
+					"mode_of_payment": mode_of_payment,
+					"default": 1,
+				}
+			],
+		}
+	)
+	profile.insert(ignore_permissions=True)
+	return profile
