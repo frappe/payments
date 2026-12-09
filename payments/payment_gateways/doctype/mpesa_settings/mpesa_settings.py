@@ -22,6 +22,16 @@ from payments.utils import erpnext_app_import_guard
 class MpesaSettings(Document):
 	supported_currencies = ("KES",)
 
+	def validate(self):
+		# ERPNext registers a global "company" default, so Frappe pre-fills this field on every
+		# new doc before validation runs - reqd alone never fires. Enforce it explicitly so the
+		# gateway, its account, and the POS Profile are always built for the chosen company.
+		if not self.company:
+			frappe.throw(
+				_("Company is required to set up M-Pesa. Select the company this gateway belongs to."),
+				title=_("Company Required"),
+			)
+
 	def validate_transaction_currency(self, currency):
 		if currency not in self.supported_currencies:
 			frappe.throw(
@@ -36,16 +46,21 @@ class MpesaSettings(Document):
 		if "erpnext" in frappe.get_installed_apps():
 			create_custom_pos_fields()
 
+		# company is a required field, so it is always set by the time on_update runs
+		company = self.company
+
 		create_payment_gateway(
 			"Mpesa-" + self.payment_gateway_name,
 			settings="Mpesa Settings",
 			controller=self.payment_gateway_name,
 		)
 		call_hook_method(
-			"payment_gateway_enabled", gateway="Mpesa-" + self.payment_gateway_name, payment_channel="Phone"
+			"payment_gateway_enabled",
+			gateway="Mpesa-" + self.payment_gateway_name,
+			payment_channel="Phone",
+			# without the company, the hook creates the gateway account under the default company
+			company=company,
 		)
-
-		company = self.get_or_default_company()
 
 		# required to fetch the bank account details from the payment gateway account
 		create_mode_of_payment(
@@ -60,16 +75,6 @@ class MpesaSettings(Document):
 				frappe.log_error(title="M-Pesa POS Profile", message=frappe.get_traceback())
 
 		frappe.db.commit()  # nosemgrep
-
-	def get_or_default_company(self):
-		"""The selected company, falling back to the default company (which is persisted on the doc)."""
-		if self.company:
-			return self.company
-
-		company = frappe.db.get_single_value("Global Defaults", "default_company")
-		if company:
-			self.db_set("company", company)
-		return company
 
 	def request_for_payment(self, **kwargs):
 		args = frappe._dict(kwargs)

@@ -30,12 +30,13 @@
    "unique": 1
   },
   {
-   "description": "Company this gateway belongs to. On save, its M-Pesa POS Profile is created or updated.",
+   "description": "Creates POS Profile associated with these Settings",
    "fieldname": "company",
    "fieldtype": "Link",
    "in_list_view": 1,
-   "label": "Company",
-   "options": "Company"
+   "label": "Company (Business)",
+   "options": "Company",
+   "reqd": 1
   },
   {
    "fieldname": "consumer_key",
@@ -111,8 +112,9 @@
    "non_negative": 1
   }
  ],
+ "link_display_mode": "Search",
  "links": [],
- "modified": "2023-09-25 10:55:33.879470",
+ "modified": "2026-12-09 13:33:05.940906",
  "modified_by": "Administrator",
  "module": "Payment Gateways",
  "name": "Mpesa Settings",
@@ -156,6 +158,7 @@
    "write": 1
   }
  ],
+ "row_format": "Dynamic",
  "sort_field": "modified",
  "sort_order": "DESC",
  "states": [],
