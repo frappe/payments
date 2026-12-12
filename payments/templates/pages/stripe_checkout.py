@@ -40,12 +40,8 @@ def get_context(context):
 		context["amount"] = fmt_money(amount=context["amount"], currency=context["currency"])
 
 		if is_a_subscription(context.reference_doctype, context.reference_docname):
-			payment_plan = frappe.db.get_value(
-				context.reference_doctype, context.reference_docname, "payment_plan"
-			)
-			recurrence = frappe.db.get_value("Payment Plan", payment_plan, "recurrence")
-
-			context["amount"] = context["amount"] + " " + _(recurrence)
+			if billing_cycle := get_billing_cycle(context.reference_doctype, context.reference_docname):
+				context["amount"] += " " + billing_cycle
 	else:
 		frappe.log_error(
 			"Missing keys in form_dict",
@@ -100,3 +96,21 @@ def is_a_subscription(reference_doctype, reference_docname):
 	if not frappe.get_meta(reference_doctype).has_field("is_a_subscription"):
 		return False
 	return frappe.db.get_value(reference_doctype, reference_docname, "is_a_subscription")
+
+
+def get_billing_cycle(reference_doctype, reference_docname):
+	# plans copied from a Subscription share one billing cycle
+	plan = frappe.db.get_value(
+		"Subscription Plan Detail",
+		{"parenttype": reference_doctype, "parent": reference_docname, "parentfield": "subscription_plans"},
+		"plan",
+	)
+	if not plan:
+		return
+
+	interval, count = frappe.db.get_value(
+		"Subscription Plan", plan, ["billing_interval", "billing_interval_count"]
+	)
+	if count == 1:
+		return _("per {0}").format(_(interval))
+	return _("per {0}-{1} period").format(count, _(interval))
