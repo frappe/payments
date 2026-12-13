@@ -1,7 +1,7 @@
 from decimal import Decimal
 
 import frappe
-from frappe.utils import flt
+from frappe.utils import flt, get_email_address
 from frappe.website.doctype.web_form.web_form import WebForm
 from frappe.website.doctype.web_form.web_form import accept as frappe_web_form_accept
 
@@ -45,7 +45,7 @@ class PaymentWebForm(WebForm):
 				"description": title,
 				"reference_doctype": doc.doctype,
 				"reference_docname": doc.name,
-				"payer_email": frappe.session.user,
+				"payer_email": get_email_address(),
 				"payer_name": frappe.utils.get_fullname(frappe.session.user),
 				"order_id": doc.name,
 				"currency": self.currency,
