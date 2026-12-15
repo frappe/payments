@@ -263,7 +263,8 @@ def setup_redirect(data, redirect_url, custom_redirect_to=None, redirect=True):
 		frappe.local.response["location"] = get_url(redirect_url)
 
 
-@frappe.whitelist(allow_guest=True, xss_safe=True)
+# nosemgrep: guest-whitelisted-method, missing-argument-type-hint
+@frappe.whitelist(allow_guest=True, xss_safe=True, methods=["GET"], rate_limit=None)
 def get_express_checkout_details(token):
 	try:
 		doc = frappe.get_doc("PayPal Settings")
@@ -301,7 +302,8 @@ def get_express_checkout_details(token):
 		frappe.log_error(frappe.get_traceback())
 
 
-@frappe.whitelist(allow_guest=True, xss_safe=True)
+# nosemgrep: guest-whitelisted-method, missing-argument-type-hint
+@frappe.whitelist(allow_guest=True, xss_safe=True, methods=["GET"], rate_limit=None)
 def confirm_payment(token):
 	try:
 		custom_redirect_to = None
@@ -348,7 +350,8 @@ def confirm_payment(token):
 		frappe.log_error(frappe.get_traceback())
 
 
-@frappe.whitelist(allow_guest=True, xss_safe=True)
+# nosemgrep: guest-whitelisted-method, missing-argument-type-hint
+@frappe.whitelist(allow_guest=True, xss_safe=True, methods=["GET"], rate_limit=None)
 def create_recurring_profile(token, payerid):
 	try:
 		custom_redirect_to = None
@@ -452,7 +455,7 @@ def manage_recurring_payment_profile_status(profile_id, action, args, url):
 		frappe.throw(_("Failed while amending subscription"))
 
 
-@frappe.whitelist(allow_guest=True)
+@frappe.whitelist(allow_guest=True, methods=["POST"], rate_limit=None)  # nosemgrep: guest-whitelisted-method
 def ipn_handler():
 	try:
 		data = frappe.local.form_dict

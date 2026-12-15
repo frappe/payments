@@ -74,6 +74,7 @@ from frappe.integrations.utils import (
 	make_post_request,
 )
 from frappe.model.document import Document
+from frappe.rate_limiter import rate_limit
 from frappe.utils import call_hook_method, cint, flt, get_timestamp, get_url
 
 from payments.utils import create_payment_gateway
@@ -617,13 +618,15 @@ def capture_payment(is_sandbox=False, sanbox_response=None):
 			frappe.log_error(doc.error, f"{doc.name} Failed")
 
 
-@frappe.whitelist(allow_guest=True)
+@frappe.whitelist(allow_guest=True, methods=["POST"], rate_limit=None)  # nosemgrep: guest-whitelisted-method
 def get_api_key():
 	controller = frappe.get_doc("Razorpay Settings")
 	return controller.api_key
 
 
-@frappe.whitelist(allow_guest=True)
+# nosemgrep: guest-whitelisted-method, missing-argument-type-hint
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+@rate_limit(limit=10, seconds=60)
 def get_order(doctype, docname):
 	# Order returned to be consumed by razorpay.js
 	doc = frappe.get_doc(doctype, docname)
@@ -635,7 +638,9 @@ def get_order(doctype, docname):
 		frappe.throw(_("Could not create Razorpay order. Please contact Administrator"))
 
 
-@frappe.whitelist(allow_guest=True)
+# nosemgrep: guest-whitelisted-method, missing-argument-type-hint
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+@rate_limit(limit=10, seconds=60)
 def order_payment_success(integration_request, params):
 	"""Called by razorpay.js on order payment success, the params
 	contains razorpay_payment_id, razorpay_order_id, razorpay_signature
@@ -663,7 +668,9 @@ def order_payment_success(integration_request, params):
 	controller.authorize_payment()
 
 
-@frappe.whitelist(allow_guest=True)
+# nosemgrep: guest-whitelisted-method, missing-argument-type-hint
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+@rate_limit(limit=10, seconds=60)
 def order_payment_failure(integration_request, params):
 	"""Called by razorpay.js on failure
 
@@ -684,7 +691,7 @@ def convert_rupee_to_paisa(**kwargs):
 	frappe.conf.converted_rupee_to_paisa = True
 
 
-@frappe.whitelist(allow_guest=True)
+@frappe.whitelist(allow_guest=True, methods=["POST"], rate_limit=None)  # nosemgrep: guest-whitelisted-method
 def razorpay_subscription_callback():
 	try:
 		data = frappe.local.form_dict

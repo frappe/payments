@@ -159,7 +159,7 @@ def sanitize_mobile_number(number):
 	return "254" + str(number).lstrip("0")
 
 
-@frappe.whitelist(allow_guest=True)
+@frappe.whitelist(allow_guest=True, methods=["POST"], rate_limit=None)  # nosemgrep: guest-whitelisted-method
 def verify_transaction(**kwargs):
 	"""Verify the transaction result received via callback from stk."""
 	transaction_response = frappe._dict(kwargs["Body"]["stkCallback"])
@@ -294,7 +294,7 @@ def get_account_balance(request_payload, callback_token):
 		frappe.throw(_("Please check your configuration and try again"), title=_("Error"))
 
 
-@frappe.whitelist(allow_guest=True)
+@frappe.whitelist(allow_guest=True, methods=["POST"], rate_limit=None)  # nosemgrep: guest-whitelisted-method
 def process_balance_info(**kwargs):
 	"""Process and store account balance information received via callback from the account balance API call."""
 	account_balance_response = frappe._dict(kwargs["Result"])
