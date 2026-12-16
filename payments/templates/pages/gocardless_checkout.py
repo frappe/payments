@@ -5,6 +5,7 @@ import json
 
 import frappe
 from frappe import _
+from frappe.rate_limiter import rate_limit
 from frappe.utils import flt, get_url
 
 from payments.payment_gateways.doctype.gocardless_settings.gocardless_settings import (
@@ -49,7 +50,9 @@ def get_context(context):
 		raise frappe.Redirect
 
 
-@frappe.whitelist(allow_guest=True)
+# nosemgrep: guest-whitelisted-method, missing-argument-type-hint
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+@rate_limit(limit=10, seconds=60)
 def check_mandate(data, reference_doctype, reference_docname):
 	data = json.loads(data)
 

@@ -56,9 +56,8 @@ class PaymentWebForm(WebForm):
 			return controller.get_payment_url(**payment_details)
 
 
-@frappe.whitelist(  # nosemgrep: frappe-semgrep-rules.rules.security.guest-whitelisted-method
-	methods=["POST", "PUT"], allow_guest=True
-)
+# nosemgrep: frappe-semgrep-rules.rules.security.guest-whitelisted-method
+@frappe.whitelist(methods=["POST", "PUT"], allow_guest=True, rate_limit=None)
 def accept(
 	web_form: str,
 	data: str | dict,

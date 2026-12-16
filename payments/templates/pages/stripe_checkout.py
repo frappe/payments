@@ -4,6 +4,7 @@ import json
 
 import frappe
 from frappe import _
+from frappe.rate_limiter import rate_limit
 from frappe.utils import cint, fmt_money
 
 from payments.payment_gateways.doctype.stripe_settings.stripe_settings import (
@@ -66,7 +67,8 @@ def get_header_image(doc, gateway_controller):
 
 
 # Guest checkout: buyers pay without a site account.
-@frappe.whitelist(allow_guest=True)  # nosemgrep
+@frappe.whitelist(allow_guest=True, methods=["POST"])  # nosemgrep
+@rate_limit(limit=10, seconds=60)
 def make_payment(
 	stripe_token_id: str,
 	data: str,

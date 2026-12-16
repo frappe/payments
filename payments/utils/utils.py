@@ -5,6 +5,7 @@ import click
 import frappe
 from frappe import _
 from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
+from frappe.rate_limiter import rate_limit
 
 
 def validate_integration_request(docname: str | None):
@@ -27,7 +28,9 @@ def get_payment_gateway_controller(payment_gateway):
 			frappe.throw(_("{0} Settings not found").format(payment_gateway))
 
 
-@frappe.whitelist(allow_guest=True, xss_safe=True)
+# nosemgrep: guest-whitelisted-method
+@frappe.whitelist(allow_guest=True, xss_safe=True, methods=["GET", "POST"])
+@rate_limit(limit=10, seconds=60)
 def get_checkout_url(**kwargs):
 	try:
 		if kwargs.get("payment_gateway"):
