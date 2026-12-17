@@ -203,12 +203,24 @@ def verify_transaction(**kwargs):
 
 				frappe.db.set_value("POS Invoice", pr.reference_name, "mpesa_receipt_number", mpesa_receipts)
 				integration_request.handle_success(transaction_response)
+				log_customer_answer(
+					pr,
+					_("paid {0} by M-Pesa, receipt {1}").format(
+						fmt_money(amount, currency="KES"), mpesa_receipt
+					),
+				)
 			except Exception:
 				integration_request.handle_failure(transaction_response)
 				frappe.log_error("Mpesa: Failed to verify transaction")
 
 	else:
 		integration_request.handle_failure(transaction_response)
+		reference = (integration_request.reference_doctype, integration_request.reference_docname)
+		if all(reference) and frappe.db.exists(*reference):
+			log_customer_answer(
+				frappe.get_doc(*reference),
+				_("did not pay: {0}").format(transaction_response["ResultDesc"]),
+			)
 
 	frappe.publish_realtime(
 		event="process_phone_payment",
@@ -223,6 +235,11 @@ def verify_transaction(**kwargs):
 			else "",
 		},
 	)
+
+
+def log_customer_answer(payment_request, answer):
+	# the timeline puts the user before this, and the customer answers as Guest
+	payment_request.add_comment("Info", frappe.utils.escape_html(answer))
 
 
 def get_callback_token_hash(token):

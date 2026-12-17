@@ -424,6 +424,19 @@ class TestMpesaSettings(PaymentsTestSuite):
 
 		# now one request is completed
 		# second integration request fails
+		declined_response = get_payment_callback_payload(CheckoutRequestID=integration_req_ids[1])
+		declined_response["Body"]["stkCallback"].update(
+			ResultCode=1032, ResultDesc="Request cancelled by user"
+		)
+		verify_callback(declined_response, callback_tokens[integration_req_ids[1]])
+		answers = frappe.get_all(
+			"Comment",
+			{"reference_name": pr.name, "comment_type": "Info", "content": ["like", "%pa%"]},
+			pluck="content",
+		)
+		self.assertIn("did not pay: Request cancelled by user", answers)
+		self.assertTrue([answer for answer in answers if f"receipt {mpesa_receipt_numbers[0]}" in answer])
+
 		# now retrying payment request should make only one integration request again
 		pr = pos_invoice.create_payment_request()
 		new_integration_req_ids = frappe.get_all(
