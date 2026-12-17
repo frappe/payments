@@ -12,6 +12,7 @@ from erpnext.accounts.doctype.pos_opening_entry.test_pos_opening_entry import cr
 from erpnext.accounts.doctype.pos_profile.test_pos_profile import make_pos_profile
 from frappe.utils import set_request
 
+from payments.patches.v1_0 import set_phone_number_on_phone_payment_requests
 from payments.payment_gateways.doctype.mpesa_settings.mpesa_settings import (
 	create_mode_of_payment,
 	generate_stk_push,
@@ -93,6 +94,28 @@ class TestMpesaSettings(PaymentsTestSuite):
 		callback_response["Body"]["stkCallback"]["ResultCode"] = 1032
 		verify_callback(callback_response, token)
 		self.assertEqual(frappe.db.get_value("Integration Request", checkout_id, "status"), "Failed")
+
+	@patch("payments.payment_gateways.doctype.mpesa_settings.mpesa_settings.MpesaConnector")
+	def test_stk_push_goes_to_phone_number(self, mock_connector, mock_stk_push, mock_get_account_balance):
+		mock_stk_push.side_effect = generate_stk_push
+		mock_connector.return_value.stk_push.side_effect = (
+			lambda **kwargs: get_payment_request_response_payload(kwargs["amount"])
+		)
+		set_request(method="POST", base_url="https://pos.example.com")
+		settings = frappe.get_doc("Mpesa Settings", "Payment")
+		stk_push = mock_connector.return_value.stk_push
+
+		settings.request_for_payment(
+			payment_gateway="Mpesa-Payment",
+			phone_number="0712345678",
+			sender="customer@example.com",
+			request_amount=100,
+		)
+		self.assertEqual(stk_push.call_args.kwargs["phone_number"], "254712345678")
+
+		# older requests only have the number in sender
+		settings.request_for_payment(payment_gateway="Mpesa-Payment", sender="0798765432", request_amount=100)
+		self.assertEqual(stk_push.call_args.kwargs["phone_number"], "254798765432")
 
 	@patch("payments.payment_gateways.doctype.mpesa_settings.mpesa_settings.MpesaConnector")
 	def test_balance_callback_url_carries_token(
@@ -204,6 +227,11 @@ class TestMpesaSettings(PaymentsTestSuite):
 		pr = pos_invoice.create_payment_request()
 		# test payment request creation
 		self.assertEqual(pr.payment_gateway, "Mpesa-Payment")
+
+		# older requests kept the number in To, and the patch moves it to Phone Number
+		frappe.db.set_value("Payment Request", pr.name, {"phone_number": None, "email_to": "093456543894"})
+		set_phone_number_on_phone_payment_requests.execute()
+		self.assertEqual(frappe.db.get_value("Payment Request", pr.name, "phone_number"), "093456543894")
 
 		integration_req_id = frappe.db.get_value(
 			"Integration Request",

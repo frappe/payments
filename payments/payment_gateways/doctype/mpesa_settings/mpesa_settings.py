@@ -135,7 +135,8 @@ def generate_stk_push(**kwargs):
 			app_secret=mpesa_settings.get_password("consumer_secret"),
 		)
 
-		mobile_number = sanitize_mobile_number(args.sender)
+		# requests made before the phone number field was used carry the number in sender
+		mobile_number = sanitize_mobile_number(args.phone_number or args.sender)
 
 		return connector.stk_push(
 			business_shortcode=business_shortcode,
