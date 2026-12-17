@@ -169,6 +169,9 @@ def verify_transaction(**kwargs):
 	if not isinstance(checkout_id, str):
 		frappe.throw(_("Invalid Checkout Request ID"))
 
+	# the same reply sent twice at once waits here, then finds the prompt settled below
+	start_new_transaction()
+	frappe.db.get_value("Integration Request", checkout_id, "name", for_update=True)
 	integration_request = frappe.get_doc("Integration Request", checkout_id)
 	transaction_data = frappe._dict(loads(integration_request.data))
 	validate_callback_token(transaction_data.callback_token_hash)
@@ -189,19 +192,10 @@ def verify_transaction(**kwargs):
 				pr = frappe.get_doc(
 					integration_request.reference_doctype, integration_request.reference_docname
 				)
-
-				mpesa_receipts, completed_payments = get_completed_integration_requests_info(
-					integration_request.reference_doctype, integration_request.reference_docname, checkout_id
-				)
-
-				total_paid = amount + sum(completed_payments)
-				mpesa_receipts = ", ".join([*mpesa_receipts, mpesa_receipt])
-
-				if total_paid >= pr.grand_total:
-					pr.run_method("on_payment_authorized", "Completed")
-					success = True
-
-				frappe.db.set_value("POS Invoice", pr.reference_name, "mpesa_receipt_number", mpesa_receipts)
+			except Exception:
+				integration_request.handle_failure(transaction_response)
+				frappe.log_error("Mpesa: Failed to verify transaction")
+			else:
 				integration_request.handle_success(transaction_response)
 				log_customer_answer(
 					pr,
@@ -209,9 +203,9 @@ def verify_transaction(**kwargs):
 						fmt_money(amount, currency="KES"), mpesa_receipt
 					),
 				)
-			except Exception:
-				integration_request.handle_failure(transaction_response)
-				frappe.log_error("Mpesa: Failed to verify transaction")
+				# the customer has paid by now, so a failure while recording must not undo that and ask again
+				start_new_transaction()
+				total_paid, success = record_payment(pr.doctype, pr.name)
 
 	else:
 		integration_request.handle_failure(transaction_response)
@@ -242,6 +236,41 @@ def log_customer_answer(payment_request, answer):
 	payment_request.add_comment("Info", frappe.utils.escape_html(answer))
 
 
+# records the payment once every prompt of the request is paid; returns the amount paid and if it is recorded
+def record_payment(reference_doctype, reference_docname):
+	# prompts answered at the same time take turns here, so the last one sees what the others paid
+	frappe.db.get_value(reference_doctype, reference_docname, "name", for_update=True)
+	pr = frappe.get_doc(reference_doctype, reference_docname)
+
+	mpesa_receipts, completed_payments = get_completed_integration_requests_info(
+		reference_doctype, reference_docname
+	)
+	total_paid = sum(completed_payments)
+	frappe.db.set_value("POS Invoice", pr.reference_name, "mpesa_receipt_number", ", ".join(mpesa_receipts))
+	# a prompt answered with the last one finds it recorded, and only one callback may tell the till
+	if total_paid < pr.grand_total or pr.status == "Paid":
+		return total_paid, False
+
+	error_title = "Mpesa: Payment received but not recorded"
+	try:
+		pr.run_method("on_payment_authorized", "Completed")
+	except Exception:
+		frappe.db.rollback()
+		pr.log_error(error_title)
+		return total_paid, False
+
+	# an app that overrides the request can skip recording without an error
+	is_recorded = frappe.db.get_value(reference_doctype, reference_docname, "status") == "Paid"
+	if not is_recorded:
+		pr.log_error(error_title)
+	return total_paid, is_recorded
+
+
+def start_new_transaction():
+	if not frappe.in_test:
+		frappe.db.commit()  # nosemgrep
+
+
 def get_callback_token_hash(token):
 	return hashlib.sha256(token.encode()).hexdigest()
 
@@ -256,21 +285,23 @@ def validate_callback_token(token_hash):
 		frappe.throw(_("Invalid callback token"), frappe.AuthenticationError)
 
 
-def get_completed_integration_requests_info(reference_doctype, reference_docname, checkout_id):
-	output_of_other_completed_requests = frappe.get_all(
+def get_completed_integration_requests_info(reference_doctype, reference_docname):
+	output_of_completed_requests = frappe.get_all(
 		"Integration Request",
 		filters={
-			"name": ["!=", checkout_id],
 			"reference_doctype": reference_doctype,
 			"reference_docname": reference_docname,
 			"status": "Completed",
+			# a deleted request's number is used again, and its prompts are not for the new one
+			"creation": [">=", frappe.db.get_value(reference_doctype, reference_docname, "creation")],
 		},
+		order_by="modified asc",
 		pluck="output",
 	)
 
 	mpesa_receipts, completed_payments = [], []
 
-	for out in output_of_other_completed_requests:
+	for out in output_of_completed_requests:
 		out = frappe._dict(loads(out))
 		item_response = out["CallbackMetadata"]["Item"]
 		completed_amount = fetch_param_value(item_response, "Amount", "Name")

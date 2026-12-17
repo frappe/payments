@@ -2,7 +2,7 @@
 # See license.txt
 
 from json import dumps
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlparse
 
 import frappe
@@ -18,6 +18,7 @@ from payments.payment_gateways.doctype.mpesa_settings.mpesa_settings import (
 	generate_stk_push,
 	get_account_balance,
 	process_balance_info,
+	record_payment,
 	verify_transaction,
 )
 from payments.tests.utils import PaymentsTestSuite
@@ -264,6 +265,9 @@ class TestMpesaSettings(PaymentsTestSuite):
 		pos_invoice.reload()
 		self.assertEqual(pos_invoice.mpesa_receipt_number, "LGR7OWQX0R")
 
+		# a prompt answered with the last one waits, then must not tell the till a second time
+		self.assertFalse(record_payment(pr.doctype, pr.name)[1])
+
 		# replaying the callback after the transaction is settled must not change anything
 		replayed_response = get_payment_callback_payload(
 			Amount=500, CheckoutRequestID=integration_req_id, MpesaReceiptNumber="FAKE12345"
@@ -283,6 +287,48 @@ class TestMpesaSettings(PaymentsTestSuite):
 		pr.cancel()
 		pr.delete()
 		pos_invoice.delete()
+
+	def test_payment_that_is_not_recorded_keeps_its_prompt_completed(
+		self, mock_stk_push, mock_get_account_balance
+	):
+		callback_tokens = {}
+		mock_stk_push.side_effect = mock_stk_push_response(callback_tokens)
+		reference = frappe.new_doc("ToDo", description="Stands in for a request that stays unpaid").insert()
+		payment_request = MagicMock(grand_total=500, reference_name="SINV-TEST", doctype="ToDo")
+		payment_request.name = reference.name
+		get_doc = frappe.get_doc
+
+		# booking fails, or an app that overrides the request skips it silently
+		for outcome in (frappe.ValidationError("Books are closed"), None):
+			payment_request.run_method.side_effect = outcome
+			payment_request.log_error.reset_mock()
+			callback_tokens.clear()
+			frappe.get_doc("Mpesa Settings", "Payment").request_for_payment(
+				payment_gateway="Mpesa-Payment",
+				phone_number="0712345678",
+				request_amount=500,
+				reference_doctype="ToDo",
+				reference_docname=reference.name,
+			)
+			checkout_id = next(iter(callback_tokens))
+			with (
+				patch(
+					"payments.payment_gateways.doctype.mpesa_settings.mpesa_settings.frappe.get_doc",
+					side_effect=lambda *args, **kwargs: payment_request
+					if args == ("ToDo", reference.name)
+					else get_doc(*args, **kwargs),
+				),
+				patch.object(frappe.db, "rollback") as rollback,
+			):
+				verify_callback(
+					get_payment_callback_payload(Amount=500, CheckoutRequestID=checkout_id),
+					callback_tokens[checkout_id],
+				)
+
+			payment_request.run_method.assert_called_with("on_payment_authorized", "Completed")
+			payment_request.log_error.assert_called_once()
+			self.assertEqual(rollback.called, bool(outcome))
+			self.assertEqual(frappe.db.get_value("Integration Request", checkout_id, "status"), "Completed")
 
 	@PaymentsTestSuite.change_settings(
 		"Accounts Settings", {"allow_multi_currency_invoices_against_single_party_account": 1}
