@@ -5,7 +5,7 @@ import json
 import frappe
 from frappe import _
 from frappe.rate_limiter import rate_limit
-from frappe.utils import cint, flt
+from frappe.utils import cint, cstr, flt
 
 from payments.utils.utils import validate_integration_request
 
@@ -29,16 +29,17 @@ def get_context(context):
 	context.api_key = get_api_key()
 
 	try:
-		validate_integration_request(frappe.form_dict["token"])
+		token = cstr(frappe.form_dict["token"])
+		validate_integration_request(token)
 
-		doc = frappe.get_doc("Integration Request", frappe.form_dict["token"])
+		doc = frappe.get_doc("Integration Request", token)
 
 		payment_details = json.loads(doc.data)
 
 		for key in expected_keys:
 			context[key] = payment_details[key]
 
-		context["token"] = frappe.form_dict["token"]
+		context["token"] = token
 		context["amount"] = flt(context["amount"])
 		context["subscription_id"] = (
 			payment_details["subscription_id"] if payment_details.get("subscription_id") else ""

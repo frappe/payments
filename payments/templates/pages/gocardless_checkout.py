@@ -6,7 +6,7 @@ import json
 import frappe
 from frappe import _
 from frappe.rate_limiter import rate_limit
-from frappe.utils import flt, get_url
+from frappe.utils import cstr, flt, get_url
 
 from payments.payment_gateways.doctype.gocardless_settings.gocardless_settings import (
 	get_gateway_controller,
@@ -58,7 +58,7 @@ def check_mandate(data, reference_doctype, reference_docname):
 
 	client = gocardless_initialization(reference_docname)
 
-	payer = frappe.get_doc("Customer", data["payer_name"])
+	payer = frappe.get_doc("Customer", cstr(data["payer_name"]))
 
 	if payer.customer_type == "Individual" and payer.customer_primary_contact is not None:
 		primary_contact = frappe.get_doc("Contact", payer.customer_primary_contact)
