@@ -385,7 +385,7 @@ def order_payment_failure(integration_request, params=None):
 	frappe.log_error(params or "PhonePe Payment Failure", "PhonePe Payment Failure")
 	parsed_params = json.loads(params) if isinstance(params, str) else (params or {})
 	integration = frappe.get_doc("Integration Request", integration_request)
-	integration.update_status(parsed_params, "Failed")
+	integration.update_status(parsed_params, integration.status)
 
 
 def get_gateway_controller(doctype, docname):

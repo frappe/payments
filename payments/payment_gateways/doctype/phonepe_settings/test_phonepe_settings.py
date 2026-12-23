@@ -99,14 +99,14 @@ class TestPhonePeSettings(IntegrationTestCase):
 		self.assertEqual(data["order_id"], "OMO123456")
 		self.assertEqual(data["phonepe_payment_id"], "TXN987654")
 
-	def test_order_payment_failure_marks_failed(self):
+	def test_order_payment_failure_keeps_queued_status(self):
 		settings = frappe.get_doc("PhonePe Settings", "PhonePe Settings")
 		payment_url = settings.get_payment_url(amount=100, currency="INR", title="Fail Test")
 		ir_name = payment_url.split("token=")[-1]
 
 		phonepe_settings.order_payment_failure(ir_name, params={"reason": "USER_CANCELLED"})
 		ir = frappe.get_doc("Integration Request", ir_name)
-		self.assertEqual(ir.status, "Failed")
+		self.assertEqual(ir.status, "Queued")
 
 	def test_verify_pending_payments_reconciles_queued_requests(self):
 		settings = frappe.get_doc("PhonePe Settings", "PhonePe Settings")
@@ -118,7 +118,10 @@ class TestPhonePeSettings(IntegrationTestCase):
 			"state": "COMPLETED",
 			"paymentDetails": [{"state": "COMPLETED", "transactionId": "TXN999"}],
 		}
-		with patch.object(phonepe_settings, "check_payment_status", return_value=completed_payload):
+		with (
+			patch.object(frappe, "get_all", return_value=[frappe._dict({"name": ir_name})]),
+			patch.object(phonepe_settings, "check_payment_status", return_value=completed_payload),
+		):
 			phonepe_settings.verify_pending_payments()
 
 		ir = frappe.get_doc("Integration Request", ir_name)
@@ -143,7 +146,10 @@ class TestPhonePeSettings(IntegrationTestCase):
 			"state": "COMPLETED",
 			"paymentDetails": [{"state": "COMPLETED", "transactionId": "TXN555"}],
 		}
-		with patch.object(phonepe_settings, "check_payment_status", return_value=completed_payload):
+		with (
+			patch.object(frappe, "get_all", return_value=[frappe._dict({"name": ir_name})]),
+			patch.object(phonepe_settings, "check_payment_status", return_value=completed_payload),
+		):
 			phonepe_settings.verify_pending_payments()
 
 		ir.reload()
