@@ -63,19 +63,47 @@ More Details:
 """
 
 import json
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode
 from zoneinfo import ZoneInfo
 
 import frappe
 from frappe import _
 from frappe.integrations.utils import create_request_log, make_post_request
 from frappe.model.document import Document
-from frappe.utils import call_hook_method, cint, get_datetime, get_url
+from frappe.utils import call_hook_method, cint, escape_html, get_datetime, get_url
 from frappe.utils.data import get_system_timezone
 
 from payments.utils import create_payment_gateway
 
 api_path = "/api/method/payments.payment_gateways.doctype.paypal_settings.paypal_settings"
+
+
+def make_nvp_request(url, data):
+	"""POST to PayPal's NVP API and return the reply as a dict of lists.
+
+	PayPal's content type varies by API method. `make_post_request` only parses
+	"text/plain; charset=utf-8" and returns other replies, such as
+	"application/x-www-form-urlencoded", as a plain string.
+	"""
+	response = make_post_request(url, data=data)
+
+	if isinstance(response, str):
+		response = parse_qs(response)
+
+	if not response or not response.get("ACK"):
+		frappe.throw(_("Received an invalid response from PayPal. Please try again."))
+
+	return response
+
+
+def get_nvp_value(response, key):
+	"""Return the first value of `key`, or None if PayPal left it out or sent it blank."""
+	return (response.get(key) or [None])[0]
+
+
+def is_successful(response):
+	"""PayPal also carried out the operation when it replies with a warning."""
+	return get_nvp_value(response, "ACK") in ("Success", "SuccessWithWarning")
 
 
 class PayPalSettings(Document):
@@ -162,9 +190,9 @@ class PayPalSettings(Document):
 		params = urlencode(params)
 
 		try:
-			res = make_post_request(url=url, data=params.encode("utf-8"))
+			res = make_nvp_request(url=url, data=params.encode("utf-8"))
 
-			if res["ACK"][0] == "Failure":
+			if not is_successful(res):
 				raise Exception
 
 		except Exception:
@@ -182,8 +210,8 @@ class PayPalSettings(Document):
 
 		kwargs.update(
 			{
-				"token": response.get("TOKEN")[0],
-				"correlation_id": response.get("CORRELATIONID")[0],
+				"token": get_nvp_value(response, "TOKEN"),
+				"correlation_id": get_nvp_value(response, "CORRELATIONID"),
 			}
 		)
 
@@ -209,9 +237,9 @@ class PayPalSettings(Document):
 			self.configure_recurring_payments(params, kwargs)
 
 		params = urlencode(params)
-		response = make_post_request(url, data=params.encode("utf-8"))
+		response = make_nvp_request(url, data=params.encode("utf-8"))
 
-		if response.get("ACK")[0] != "Success":
+		if not is_successful(response) or not get_nvp_value(response, "TOKEN"):
 			create_request_log(response, service_name="PayPal", status="Failed")
 			frappe.throw(_("Looks like something is wrong with this site's Paypal configuration."))
 
@@ -273,14 +301,16 @@ def get_express_checkout_details(token):
 		params, url = doc.get_paypal_params_and_url()
 		params.update({"METHOD": "GetExpressCheckoutDetails", "TOKEN": token})
 
-		response = make_post_request(url, data=params)
+		response = make_nvp_request(url, data=params)
 
-		if response.get("ACK")[0] != "Success":
+		payer_id = get_nvp_value(response, "PAYERID")
+
+		if not is_successful(response) or not payer_id:
 			frappe.respond_as_web_page(
 				_("Something went wrong"),
 				_(
 					"Looks like something went wrong during the transaction. Since we haven't confirmed the payment, Paypal will automatically refund you this amount. If it doesn't, please send us an email and mention the Correlation ID: {0}."
-				).format(response.get("CORRELATIONID", [None])[0]),
+				).format(get_nvp_value(response, "CORRELATIONID")),
 				indicator_color="red",
 				http_status_code=frappe.ValidationError.http_status_code,
 			)
@@ -290,24 +320,31 @@ def get_express_checkout_details(token):
 		doc = frappe.get_doc("Integration Request", token)
 		update_integration_request_status(
 			token,
-			{"payerid": response.get("PAYERID")[0], "payer_email": response.get("EMAIL")[0]},
+			{"payerid": payer_id, "payer_email": get_nvp_value(response, "EMAIL")},
 			"Authorized",
 			doc=doc,
 		)
 
 		frappe.local.response["type"] = "redirect"
-		frappe.local.response["location"] = get_redirect_uri(doc, token, response.get("PAYERID")[0])
+		frappe.local.response["location"] = get_redirect_uri(doc, token, payer_id)
 
 	except Exception:
-		frappe.log_error(frappe.get_traceback())
+		# PayPal returns the customer with a GET request, which is rolled back when it ends
+		frappe.log_error(frappe.get_traceback(), defer_insert=True)
 
 
 # nosemgrep: guest-whitelisted-method, missing-argument-type-hint
 @frappe.whitelist(allow_guest=True, xss_safe=True, methods=["GET"], rate_limit=None)
 def confirm_payment(token):
+	response = None
+
 	try:
 		custom_redirect_to = None
 		data, params, url = get_paypal_and_transaction_details(token)
+
+		if is_already_completed(token):
+			setup_redirect(data, get_success_url(data))
+			return
 
 		params.update(
 			{
@@ -320,14 +357,19 @@ def confirm_payment(token):
 			}
 		)
 
-		response = make_post_request(url, data=params)
+		response = make_nvp_request(url, data=params)
 
-		if response.get("ACK")[0] == "Success":
+		if is_successful(response):
+			transaction_id = get_nvp_value(response, "PAYMENTINFO_0_TRANSACTIONID")
+			if not transaction_id:
+				respond_with_unconfirmed_payment(token, response)
+				return
+
 			update_integration_request_status(
 				token,
 				{
-					"transaction_id": response.get("PAYMENTINFO_0_TRANSACTIONID")[0],
-					"correlation_id": response.get("CORRELATIONID")[0],
+					"transaction_id": transaction_id,
+					"correlation_id": get_nvp_value(response, "CORRELATIONID"),
 				},
 				"Completed",
 			)
@@ -336,27 +378,32 @@ def confirm_payment(token):
 				custom_redirect_to = frappe.get_doc(
 					data.get("reference_doctype"), data.get("reference_docname")
 				).run_method("on_payment_authorized", "Completed")
-				frappe.db.commit()
+				# PayPal returns the customer with a GET request
+				frappe.db.commit()  # nosemgrep: whitelisted-side-effect-on-get
 
-			redirect_url = "payment-success?doctype={}&docname={}".format(
-				data.get("reference_doctype"), data.get("reference_docname")
-			)
+			redirect_url = get_success_url(data)
 		else:
 			redirect_url = "payment-failed"
 
 		setup_redirect(data, redirect_url, custom_redirect_to)
 
 	except Exception:
-		frappe.log_error(frappe.get_traceback())
+		respond_with_unconfirmed_payment(token, response)
 
 
 # nosemgrep: guest-whitelisted-method, missing-argument-type-hint
 @frappe.whitelist(allow_guest=True, xss_safe=True, methods=["GET"], rate_limit=None)
 def create_recurring_profile(token, payerid):
+	response = None
+
 	try:
 		custom_redirect_to = None
 		updating = False
 		data, params, url = get_paypal_and_transaction_details(token)
+
+		if is_already_completed(token):
+			setup_redirect(data, get_success_url(data))
+			return
 
 		addons = data.get("addons")
 		subscription_details = data.get("subscription_details")
@@ -388,36 +435,85 @@ def create_recurring_profile(token, payerid):
 		# "PROFILESTARTDATE": datetime.utcfromtimestamp(get_timestamp(starts_at)).isoformat()
 		params.update({"PROFILESTARTDATE": starts_at.isoformat()})
 
-		response = make_post_request(url, data=params)
+		response = make_nvp_request(url, data=params)
 
-		if response.get("ACK")[0] == "Success":
+		if is_successful(response):
+			profile_id = get_nvp_value(response, "PROFILEID")
+			if not profile_id:
+				respond_with_unconfirmed_payment(token, response)
+				return
+
 			update_integration_request_status(
 				token,
 				{
-					"profile_id": response.get("PROFILEID")[0],
+					"profile_id": profile_id,
 				},
 				"Completed",
 			)
 
 			if data.get("reference_doctype") and data.get("reference_docname"):
-				data["subscription_id"] = response.get("PROFILEID")[0]
+				data["subscription_id"] = profile_id
 
 				frappe.flags.data = data
 				custom_redirect_to = frappe.get_doc(
 					data.get("reference_doctype"), data.get("reference_docname")
 				).run_method("on_payment_authorized", status_changed_to)
-				frappe.db.commit()
+				# PayPal returns the customer with a GET request
+				frappe.db.commit()  # nosemgrep: whitelisted-side-effect-on-get
 
-			redirect_url = "payment-success?doctype={}&docname={}".format(
-				data.get("reference_doctype"), data.get("reference_docname")
-			)
+			redirect_url = get_success_url(data)
 		else:
 			redirect_url = "payment-failed"
 
 		setup_redirect(data, redirect_url, custom_redirect_to)
 
 	except Exception:
-		frappe.log_error(frappe.get_traceback())
+		respond_with_unconfirmed_payment(token, response)
+
+
+def is_already_completed(token):
+	"""Whether the payment is recorded, so that a page refresh doesn't charge or book it again."""
+	return frappe.db.get_value("Integration Request", token, "status") == "Completed"
+
+
+def get_success_url(data):
+	return "payment-success?doctype={}&docname={}".format(
+		data.get("reference_doctype"), data.get("reference_docname")
+	)
+
+
+def respond_with_unconfirmed_payment(token, response=None):
+	"""Handle a payment that PayPal may have taken but that we could not record.
+
+	The customer may already be charged, so don't call it a failure and invite a second payment.
+	"""
+	correlation_id = get_nvp_value(response or {}, "CORRELATIONID")
+	details = f"Token: {token}\nCorrelation ID: {correlation_id}\n\n{frappe.get_traceback()}".strip()
+
+	frappe.log_error(
+		title="PayPal payment could not be confirmed",
+		message=details,
+		defer_insert=True,  # a plain insert is rolled back with the GET request
+	)
+	frappe.respond_as_web_page(
+		_("Payment could not be confirmed"),
+		_(
+			"We could not confirm your payment with PayPal, but you may already have been charged. Please do not pay again. Contact us and mention this reference: {0}."
+		).format(escape_html(correlation_id or token)),
+		indicator_color="orange",
+		http_status_code=frappe.ValidationError.http_status_code,
+	)
+
+	# saving the status commits, so first undo what a failed step left behind
+	frappe.db.rollback()
+
+	# the deferred log is lost if Redis restarts, so keep a permanent record too
+	if frappe.db.exists("Integration Request", token):
+		doc = frappe.get_doc("Integration Request", token)
+		doc.error = details
+		update_integration_request_status(
+			token, {"correlation_id": correlation_id} if correlation_id else {}, doc.status, doc=doc
+		)
 
 
 def update_integration_request_status(token, data, status, error=False, doc=None):
@@ -445,13 +541,13 @@ def manage_recurring_payment_profile_status(profile_id, action, args, url):
 		}
 	)
 
-	response = make_post_request(url, data=args)
+	response = make_nvp_request(url, data=args)
 
 	# error code 11556 indicates profile is not in active state(or already cancelled)
 	# thus could not cancel the subscription.
 	# thus raise an exception only if the error code is not equal to 11556
 
-	if response.get("ACK")[0] != "Success" and response.get("L_ERRORCODE0", [])[0] != "11556":
+	if not is_successful(response) and get_nvp_value(response, "L_ERRORCODE0") != "11556":
 		frappe.throw(_("Failed while amending subscription"))
 
 
@@ -507,9 +603,9 @@ def validate_ipn_request(data):
 	)
 
 	params = urlencode(params)
-	res = make_post_request(url=url, data=params.encode("utf-8"))
+	res = make_nvp_request(url=url, data=params.encode("utf-8"))
 
-	if res["ACK"][0] != "Success":
+	if not is_successful(res):
 		_throw()
 
 
