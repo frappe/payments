@@ -123,3 +123,28 @@ class TestPhonePeSettings(IntegrationTestCase):
 
 		ir = frappe.get_doc("Integration Request", ir_name)
 		self.assertEqual(ir.status, "Completed")
+
+	def test_pending_payment_stays_queued_and_reconciles_later(self):
+		settings = frappe.get_doc("PhonePe Settings", "PhonePe Settings")
+		payment_url = settings.get_payment_url(amount=200, currency="INR", title="Pending State Test")
+		ir_name = payment_url.split("token=")[-1]
+
+		pending_payload = {"orderId": "OMO555", "state": "PENDING"}
+		with patch.object(phonepe_settings, "check_payment_status", return_value=pending_payload):
+			res = phonepe_settings.order_payment_success(ir_name)
+
+		self.assertEqual(res["status"], 202)
+		self.assertTrue(res["redirect_to"].startswith("/message?id="))
+		ir = frappe.get_doc("Integration Request", ir_name)
+		self.assertEqual(ir.status, "Queued")
+
+		completed_payload = {
+			"orderId": "OMO555",
+			"state": "COMPLETED",
+			"paymentDetails": [{"state": "COMPLETED", "transactionId": "TXN555"}],
+		}
+		with patch.object(phonepe_settings, "check_payment_status", return_value=completed_payload):
+			phonepe_settings.verify_pending_payments()
+
+		ir.reload()
+		self.assertEqual(ir.status, "Completed")

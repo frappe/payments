@@ -293,6 +293,18 @@ def _apply_payment_status(request_doc, payment_status_response):
 			f"/payment-success?doctype={transaction_data.reference_doctype}&docname={transaction_data.reference_docname}"
 		)
 		status_code = 200
+	elif payment_status_response.get("state") == "PENDING":
+		request_doc.output = json.dumps(payment_status_response, indent=2)
+		request_doc.update_status({}, "Queued")
+		redirect_url = frappe.redirect_to_message(
+			_("Payment Pending"),
+			_("Your payment is currently being processed by PhonePe. Please check back in a few minutes."),
+			indicator_color="orange",
+		) or frappe.local.response.get("location")
+		return {
+			"redirect_to": redirect_url,
+			"status": 202,
+		}
 	else:
 		request_doc.output = json.dumps(payment_status_response, indent=2)
 		request_doc.update_status({}, "Failed")
@@ -311,9 +323,9 @@ def _apply_payment_status(request_doc, payment_status_response):
 	return {"redirect_to": redirect_url, "status": status_code}
 
 
-def finalize_request(merchant_order_id, payment_status_response):
+def finalize_request(ir_name, payment_status_response):
 	"""Update Integration Request and redirect user based on PhonePe order state (matching Razorpay)."""
-	request_doc = frappe.get_doc("Integration Request", merchant_order_id)
+	request_doc = frappe.get_doc("Integration Request", ir_name)
 	result = _apply_payment_status(request_doc, payment_status_response)
 
 	frappe.db.commit()
