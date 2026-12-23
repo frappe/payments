@@ -4,18 +4,26 @@
  "doctype": "DocType",
  "engine": "InnoDB",
  "field_order": [
-  "merchant_id",
+  "client_id",
+  "client_version",
   "sandbox",
   "column_break_eqgk",
-  "salt_key",
-  "index"
+  "client_secret"
  ],
  "fields": [
   {
-   "fieldname": "merchant_id",
+   "fieldname": "client_id",
    "fieldtype": "Data",
    "in_list_view": 1,
-   "label": "Merchant Id",
+   "label": "Client ID",
+   "reqd": 1
+  },
+  {
+   "default": "1",
+   "fieldname": "client_version",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Client Version",
    "reqd": 1
   },
   {
@@ -29,24 +37,17 @@
    "fieldtype": "Column Break"
   },
   {
-   "fieldname": "salt_key",
+   "fieldname": "client_secret",
    "fieldtype": "Password",
    "in_list_view": 1,
-   "label": "Salt Key",
-   "reqd": 1
-  },
-  {
-   "fieldname": "index",
-   "fieldtype": "Data",
-   "in_list_view": 1,
-   "label": "Index",
+   "label": "Client Secret",
    "reqd": 1
   }
  ],
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2024-05-29 18:17:37.719768",
+ "modified": "2026-12-21 12:15:00.000000",
  "modified_by": "Administrator",
  "module": "Payment Gateways",
  "name": "PhonePe Settings",

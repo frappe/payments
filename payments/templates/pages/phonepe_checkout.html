@@ -1,24 +1,27 @@
-
 {% extends "templates/web.html" %}
 
 {% block title %} Payment {% endblock %}
 
 {%- block header -%}
 <head>
-        <title>Merchant Checkout Page</title>
+	<title>Merchant Checkout Page</title>
 </head>
 {% endblock %}
 
+{% block script %}
+<script src="https://mercury.phonepe.com/web/bundle/checkout.js"></script>
+<script>{% include "templates/includes/phonepe_checkout.js" %}</script>
+{% endblock %}
+
 {%- block page_content -%}
-
 <p class='lead text-center centered'>
+	{% if payment_url %}
 	<span class='phonepe-loading'>Loading Payment System</span>
-	<script>
-		window.location.href = "{{ payment_url }}";
-	</script>
 	<span class='phonepe-confirming hidden'>Confirming Payment</span>
+	{% else %}
+	<span class='phonepe-error'>Unable to initiate PhonePe payment. Please try again.</span>
+	{% endif %}
 </p>
-
 {% endblock %}
 
 {% block style %}
@@ -26,6 +29,5 @@
 	header, footer {
 		display: none;
 	}
-
 </style>
 {% endblock %}
