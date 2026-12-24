@@ -14,10 +14,12 @@ jobs:
   marketplace:
     name: Open the marketplace release PR
     if: contains(fromJSON('["develop", "version-16", "version-15"]'), github.ref_name)
+    permissions:
+      contents: read
+      id-token: write
     uses: frappe/marketplace/.github/workflows/publish-release.yml@main
     with:
       app: payments
       branch: ${{ github.ref_name }}
       channel: ${{ github.ref_name == 'develop' && 'nightly' || 'stable' }}
-    secrets:
-      registry_token: ${{ secrets.MARKETPLACE_PR_TOKEN }}
+      client_id: ${{ vars.MARKETPLACE_BOT_CLIENT_ID }}
