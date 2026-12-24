@@ -118,6 +118,9 @@ scheduler_events = {
 	"all": [
 		"payments.payment_gateways.doctype.razorpay_settings.razorpay_settings.capture_payment",
 	],
+	"daily_long": [
+		"payments.payment_gateways.doctype.gocardless_settings.payment_status.sync_recent_payments",
+	],
 }
 
 # Testing
