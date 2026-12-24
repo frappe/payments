@@ -2,12 +2,6 @@ name: CI
 
 on:
   pull_request:
-    paths-ignore:
-      - "**.css"
-      - "**.js"
-      - "**.md"
-      - "**.html"
-      - "**.csv"
   schedule:
     # Run everyday at midnight UTC / 5:30 IST
     - cron: "0 0 * * *"
