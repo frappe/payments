@@ -67,6 +67,7 @@ from urllib.parse import urlencode
 
 import frappe
 import razorpay
+import requests
 from frappe import _
 from frappe.integrations.utils import (
 	create_request_log,
@@ -570,6 +571,15 @@ class RazorpaySettings(Document):
 		self.save()
 
 
+def is_temporary_failure(exception: Exception) -> bool:
+	"""No answer from Razorpay, a server error or a rate limit says nothing about the payment."""
+	if not isinstance(exception, requests.RequestException):
+		return False
+
+	response = exception.response
+	return response is None or response.status_code >= 500 or response.status_code == 429
+
+
 def capture_payment(is_sandbox=False, sanbox_response=None):
 	"""
 	Verifies the purchase as complete by the merchant.
@@ -610,7 +620,11 @@ def capture_payment(is_sandbox=False, sanbox_response=None):
 			if resp.get("status") == "captured":
 				frappe.db.set_value("Integration Request", doc.name, "status", "Completed")
 
-		except Exception:
+		except Exception as e:
+			if is_temporary_failure(e):
+				# already logged by make_request; stays Authorized, so the next run tries again
+				continue
+
 			doc = frappe.get_doc("Integration Request", doc.name)
 			doc.status = "Failed"
 			doc.error = frappe.get_traceback()
