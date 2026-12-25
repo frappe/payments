@@ -279,6 +279,8 @@ class StripeSettings(Document):
 
 def get_gateway_controller(doctype, docname, payment_gateway=None):
 	if not payment_gateway:
+		if not frappe.get_meta(doctype).has_field("payment_gateway"):
+			frappe.throw(_("{0} has no Payment Gateway field").format(doctype))
 		reference_doc = frappe.get_doc(doctype, docname)
 		payment_gateway = reference_doc.payment_gateway
 	return frappe.db.get_value("Payment Gateway", payment_gateway, "gateway_controller")

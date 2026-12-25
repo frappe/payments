@@ -2,10 +2,11 @@
 # License: MIT. See LICENSE
 
 import frappe
+from frappe.utils import cstr
 
 
 def get_context(context):
-	token = frappe.local.form_dict.token
+	token = cstr(frappe.local.form_dict.token)
 
 	if token:
 		frappe.db.set_value("Integration Request", token, "status", "Cancelled")

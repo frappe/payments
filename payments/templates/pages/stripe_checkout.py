@@ -5,11 +5,12 @@ import json
 import frappe
 from frappe import _
 from frappe.rate_limiter import rate_limit
-from frappe.utils import cint, fmt_money
+from frappe.utils import cint, cstr, fmt_money
 
 from payments.payment_gateways.doctype.stripe_settings.stripe_settings import (
 	get_gateway_controller,
 )
+from payments.utils.utils import set_reference_as_text
 
 no_cache = 1
 
@@ -32,7 +33,7 @@ def get_context(context):
 	# all these keys exist in form_dict
 	if not (set(expected_keys) - set(list(frappe.form_dict))):
 		for key in expected_keys:
-			context[key] = frappe.form_dict[key]
+			context[key] = cstr(frappe.form_dict[key])
 		gateway_controller = get_gateway_controller(
 			context.reference_doctype, context.reference_docname, context.payment_gateway
 		)
@@ -79,6 +80,7 @@ def make_payment(
 	data = json.loads(data)
 
 	data.update({"stripe_token_id": stripe_token_id})
+	set_reference_as_text(data)
 
 	gateway_controller = get_gateway_controller(reference_doctype, reference_docname, payment_gateway)
 

@@ -12,6 +12,7 @@ from payments.payment_gateways.doctype.braintree_settings.braintree_settings imp
 	get_client_token,
 	get_gateway_controller,
 )
+from payments.utils.utils import set_reference_as_text
 
 no_cache = 1
 
@@ -59,6 +60,7 @@ def make_payment(payload_nonce: str, data: str, reference_doctype: str, referenc
 	data = json.loads(data)
 
 	data.update({"payload_nonce": payload_nonce})
+	set_reference_as_text(data)
 
 	gateway_controller = get_gateway_controller(reference_docname)
 	data = frappe.get_doc("Braintree Settings", gateway_controller).create_payment_request(data)
