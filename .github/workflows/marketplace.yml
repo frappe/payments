@@ -1,9 +1,8 @@
 name: Publish to the marketplace
 
-# Every push to a branch Pilot installs opens or updates that branch's release
-# PR in frappe/marketplace, so benches get the new commit once the marketplace
-# check passes. The check builds the assets itself; payments has too few to
-# need prebuilt ones.
+# Every release opens or updates this branch's release PR in frappe/marketplace,
+# so benches get the new version once the marketplace check passes. The check
+# builds the assets itself; payments has too few to need prebuilt ones.
 
 on:
   push:
@@ -13,7 +12,9 @@ on:
 jobs:
   marketplace:
     name: Open the marketplace release PR
-    if: contains(fromJSON('["develop", "version-16", "version-15"]'), github.ref_name)
+    if: >-
+      github.ref_name == 'version-16' &&
+      (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'chore(release):'))
     permissions:
       contents: read
       id-token: write
