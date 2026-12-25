@@ -102,6 +102,10 @@ class GoCardlessSettings(Document):
 	def create_payment_request(self, data):
 		self.data = frappe._dict(data)
 
+		if self.has_scheduled_payment():
+			# The payment link stays open until the debit is confirmed, never debit twice for it.
+			return {"redirect_to": self.data.get("redirect_to"), "status": "Authorized"}
+
 		try:
 			self.integration_request = create_request_log(self.data, "Host", "GoCardless")
 			return self.create_charge_on_gocardless()
@@ -118,6 +122,18 @@ class GoCardlessSettings(Document):
 				"status": 401,
 			}
 
+	def has_scheduled_payment(self):
+		return frappe.db.exists(
+			"Integration Request",
+			{
+				"integration_request_service": "GoCardless",
+				"reference_doctype": self.data.get("reference_doctype"),
+				"reference_docname": self.data.get("reference_docname"),
+				"request_id": ("is", "set"),
+				"status": "Authorized",
+			},
+		)
+
 	def create_charge_on_gocardless(self):
 		redirect_to = self.data.get("redirect_to") or None
 		redirect_message = self.data.get("redirect_message") or None
@@ -128,7 +144,7 @@ class GoCardlessSettings(Document):
 		try:
 			payment = self.client.payments.create(
 				params={
-					"amount": cint(reference_doc.grand_total * 100),
+					"amount": to_minor_units(reference_doc.grand_total),
 					"charge_date": self.data.get("charge_date"),
 					"currency": reference_doc.currency,
 					"links": {"mandate": self.data.get("mandate")},
@@ -142,13 +158,17 @@ class GoCardlessSettings(Document):
 				},
 			)
 
+			# Webhook events carry only this id, it is how they find their way back here
+			self.integration_request.db_set("request_id", payment.id, update_modified=False)
+
 			if (
 				payment.status == "pending_submission"
 				or payment.status == "pending_customer_approval"
 				or payment.status == "submitted"
 			):
+				# Nothing is collected yet. payment_status.sync_payment books it once GoCardless confirms it.
 				self.integration_request.db_set("status", "Authorized", update_modified=False)
-				self.flags.status_changed_to = "Completed"
+				self.flags.status_changed_to = "Authorized"
 				self.integration_request.db_set("output", payment.status, update_modified=False)
 
 			elif payment.status == "confirmed" or payment.status == "paid_out":
@@ -187,6 +207,9 @@ class GoCardlessSettings(Document):
 					redirect_to = custom_redirect_to
 
 			redirect_url = redirect_to
+		elif self.flags.status_changed_to == "Authorized":
+			status = "Authorized"
+			redirect_url = redirect_to
 		else:
 			status = "Error"
 			redirect_url = "payment-failed"
@@ -197,6 +220,11 @@ class GoCardlessSettings(Document):
 			redirect_url = get_url(redirect_url)
 
 		return {"redirect_to": redirect_url, "status": status}
+
+
+def to_minor_units(amount: float) -> int:
+	"""GoCardless takes amounts in the lowest denomination, e.g. pence or cents."""
+	return cint(round(flt(amount) * 100))
 
 
 def get_gateway_controller(doc):
