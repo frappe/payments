@@ -6,6 +6,9 @@ on:
     # Run everday at midnight UTC / 5:30 IST
     - cron: "0 0 * * *"
 
+permissions:
+  contents: read
+
 concurrency:
   group: payments-ci-${{ github.event_name }}-${{ github.event.number || github.run_id }}
   cancel-in-progress: true
