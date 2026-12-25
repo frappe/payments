@@ -364,7 +364,7 @@ class RazorpaySettings(Document):
 		# Creating Orders https://razorpay.com/docs/api/orders/
 
 		# convert rupees to paisa
-		kwargs["amount"] = int(kwargs["amount"] * 100)
+		kwargs["amount"] = to_paise(kwargs["amount"])
 
 		# Create integration log
 		integration_request = create_request_log(kwargs, service_name="Razorpay")
@@ -686,7 +686,7 @@ def order_payment_failure(integration_request, params):
 
 def convert_rupee_to_paisa(**kwargs):
 	for addon in kwargs.get("addons"):
-		addon["item"]["amount"] *= 100
+		addon["item"]["amount"] = to_paise(addon["item"]["amount"])
 
 	frappe.conf.converted_rupee_to_paisa = True
 
