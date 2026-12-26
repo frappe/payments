@@ -2,15 +2,12 @@ name: CI
 
 on:
   pull_request:
-    paths-ignore:
-      - "**.css"
-      - "**.js"
-      - "**.md"
-      - "**.html"
-      - "**.csv"
   schedule:
     # Run everday at midnight UTC / 5:30 IST
     - cron: "0 0 * * *"
+
+permissions:
+  contents: read
 
 concurrency:
   group: payments-ci-${{ github.event_name }}-${{ github.event.number || github.run_id }}
@@ -22,7 +19,6 @@ jobs:
     timeout-minutes: 60
     env:
       NODE_ENV: "production"
-      WITH_COVERAGE: ${{ github.event_name != 'pull_request' }}
 
     strategy:
       fail-fast: false
@@ -120,15 +116,12 @@ jobs:
         run: |
           cd ~/frappe-bench/
           bench --site test_site run-tests --lightmode --module erpnext.tests.bootstrap_test_data
-          coverage_flag=""
-          if [ "$WITH_COVERAGE" = "true" ]; then coverage_flag="--coverage"; fi
           bench --site test_site run-tests \
             --app payments \
             --workers 3 \
             --retries 1 \
             --timings-path "$RUNNER_TEMP/test-timings.json" \
-            --write-timings "$RUNNER_TEMP/test-timings.json" \
-            $coverage_flag
+            --write-timings "$RUNNER_TEMP/test-timings.json"
         env:
           TYPE: server
 
@@ -138,29 +131,3 @@ jobs:
         with:
           path: ${{ runner.temp }}/test-timings.json
           key: payments-test-timings-${{ github.run_id }}
-
-      - name: Upload coverage data
-        uses: actions/upload-artifact@v4
-        if: github.event_name != 'pull_request'
-        with:
-          name: coverage-${{ matrix.container }}
-          path: /home/runner/frappe-bench/sites/coverage.xml
-
-  coverage:
-    name: Coverage Wrap Up
-    needs: tests
-    runs-on: ubuntu-latest
-    if: ${{ github.event_name != 'pull_request' }}
-    steps:
-      - name: Clone
-        uses: actions/checkout@v6
-
-      - name: Download artifacts
-        uses: actions/download-artifact@v4
-
-      - name: Upload coverage data
-        uses: codecov/codecov-action@v4
-        with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-          fail_ci_if_error: true
-          verbose: true
