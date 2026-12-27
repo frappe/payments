@@ -64,21 +64,9 @@ def get_api_key():
 
 
 @frappe.whitelist(allow_guest=True)
-def make_payment(razorpay_payment_id, options, reference_doctype, reference_docname, token):
-	data = {}
-
-	if isinstance(options, str):
-		data = json.loads(options)
-
-	data.update(
-		{
-			"razorpay_payment_id": razorpay_payment_id,
-			"reference_docname": reference_docname,
-			"reference_doctype": reference_doctype,
-			"token": token,
-		}
+def make_payment(razorpay_payment_id: str, token: str):
+	data = frappe.get_doc("Razorpay Settings").create_request(
+		{"razorpay_payment_id": razorpay_payment_id, "token": token}
 	)
-
-	data = frappe.get_doc("Razorpay Settings").create_request(data)
 	frappe.db.commit()
 	return data
