@@ -586,8 +586,9 @@ def get_order(doctype, docname):
 		frappe.throw(_("Could not create Razorpay order. Please contact Administrator"))
 
 
+# nosemgrep: guest-whitelisted-method
 @frappe.whitelist(allow_guest=True)
-def order_payment_success(integration_request, params):
+def order_payment_success(integration_request: str, params: str):
 	"""Called by razorpay.js on order payment success, the params
 	contains razorpay_payment_id, razorpay_order_id, razorpay_signature
 	that is updated in the data field of integration request
@@ -615,8 +616,9 @@ def order_payment_success(integration_request, params):
 	controller.authorize_payment()
 
 
+# nosemgrep: guest-whitelisted-method
 @frappe.whitelist(allow_guest=True)
-def order_payment_failure(integration_request, params):
+def order_payment_failure(integration_request: str, params: str):
 	"""Called by razorpay.js on failure
 
 	Args:

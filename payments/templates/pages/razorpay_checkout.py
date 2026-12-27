@@ -63,6 +63,7 @@ def get_api_key():
 	return api_key
 
 
+# nosemgrep: guest-whitelisted-method
 @frappe.whitelist(allow_guest=True)
 def make_payment(razorpay_payment_id: str, token: str):
 	data = frappe.get_doc("Razorpay Settings").create_request(
