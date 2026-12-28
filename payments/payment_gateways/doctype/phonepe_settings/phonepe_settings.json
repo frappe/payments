@@ -8,7 +8,9 @@
   "client_version",
   "sandbox",
   "column_break_eqgk",
-  "client_secret"
+  "client_secret",
+  "token",
+  "expire_at"
  ],
  "fields": [
   {
@@ -42,6 +44,18 @@
    "in_list_view": 1,
    "label": "Client Secret",
    "reqd": 1
+  },
+  {
+   "fieldname": "token",
+   "fieldtype": "Password",
+   "label": "Token",
+   "read_only": 1
+  },
+  {
+   "fieldname": "expire_at",
+   "fieldtype": "Datetime",
+   "label": "Expire at",
+   "read_only": 1
   }
  ],
  "index_web_pages_for_search": 1,

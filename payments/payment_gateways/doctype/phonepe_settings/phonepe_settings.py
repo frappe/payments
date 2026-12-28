@@ -1,6 +1,7 @@
 # Copyright (c) 2024, Frappe Technologies and contributors
 # For license information, please see license.txt
 
+import datetime
 import json
 from urllib.parse import urlencode
 
@@ -8,9 +9,24 @@ import frappe
 from frappe import _
 from frappe.integrations.utils import create_request_log, make_get_request, make_post_request
 from frappe.model.document import Document
-from frappe.utils import call_hook_method, cint, flt, get_url
+from frappe.utils import (
+	call_hook_method,
+	cint,
+	convert_utc_to_system_timezone,
+	flt,
+	get_datetime,
+	get_url,
+	now_datetime,
+)
+from frappe.utils.password import (
+	get_decrypted_password,
+	remove_encrypted_password,
+	set_encrypted_password,
+)
 
 from payments.utils import create_payment_gateway
+
+TOKEN_REFRESH_BUFFER_SECONDS = 60
 
 
 class PhonePeSettings(Document):
@@ -19,13 +35,23 @@ class PhonePeSettings(Document):
 	def validate(self):
 		create_payment_gateway("PhonePe")
 		call_hook_method("payment_gateway_enabled", gateway="PhonePe")
+		if any(self.has_value_changed(field) for field in ("sandbox", "client_id", "client_secret")):
+			self.clear_cached_token()
 		if not self.flags.ignore_mandatory:
 			self.validate_phonepe_credentials()
+
+	def clear_cached_token(self):
+		self.token = None
+		self.expire_at = None
+		remove_encrypted_password("PhonePe Settings", "PhonePe Settings", fieldname="token")
+		frappe.db.set_single_value("PhonePe Settings", "expire_at", None, update_modified=False)
 
 	def validate_phonepe_credentials(self):
 		if self.client_id and self.get_password(fieldname="client_secret", raise_exception=False):
 			try:
-				get_access_token(self.get_config())
+				access_token = get_access_token(self.get_config(), force_refresh=True)
+				self.token = access_token
+				self.expire_at = frappe.db.get_single_value("PhonePe Settings", "expire_at")
 			except Exception:
 				frappe.throw(_("Invalid PhonePe Credentials. Please check Client ID and Client Secret."))
 
@@ -135,8 +161,24 @@ def get_phonepe_config():
 	return settings.get_config()
 
 
-def get_access_token(config):
-	"""Fetch an OAuth O-Bearer access token from PhonePe PG v2."""
+def _epoch_to_system_datetime(epoch_seconds):
+	"""Convert a UTC epoch timestamp (seconds) to a naive datetime in system timezone."""
+	utc_dt = datetime.datetime.fromtimestamp(flt(epoch_seconds), tz=datetime.UTC)
+	return convert_utc_to_system_timezone(utc_dt).replace(tzinfo=None)
+
+
+def get_access_token(config, force_refresh=False):
+	"""Return a cached OAuth O-Bearer access token or fetch a new one from PhonePe PG v2."""
+	if not force_refresh:
+		cached_token = get_decrypted_password(
+			"PhonePe Settings", "PhonePe Settings", fieldname="token", raise_exception=False
+		)
+		expire_at = frappe.db.get_single_value("PhonePe Settings", "expire_at")
+		if cached_token and expire_at:
+			expire_at_dt = get_datetime(expire_at)
+			if now_datetime() + datetime.timedelta(seconds=TOKEN_REFRESH_BUFFER_SECONDS) < expire_at_dt:
+				return cached_token
+
 	token_data = make_post_request(
 		config["oauth_url"],
 		headers={"Content-Type": "application/x-www-form-urlencoded"},
@@ -151,6 +193,12 @@ def get_access_token(config):
 	access_token = (token_data or {}).get("access_token")
 	if not access_token:
 		frappe.throw(_("PhonePe OAuth did not return an access token."))
+
+	expires_at = (token_data or {}).get("expires_at")
+	expire_at_dt = _epoch_to_system_datetime(expires_at) if expires_at else None
+	set_encrypted_password("PhonePe Settings", "PhonePe Settings", access_token, fieldname="token")
+	frappe.db.set_single_value("PhonePe Settings", "expire_at", expire_at_dt, update_modified=False)
+
 	return access_token
 
 
@@ -161,18 +209,14 @@ def initiate_payment(merchant_order_id, amount_paise, description=None, integrat
 
 	ir_name = integration_request or merchant_order_id
 	request_doc = None
-	redirect_url = None
 	if frappe.db.exists("Integration Request", ir_name):
 		request_doc = frappe.get_doc("Integration Request", ir_name)
-		transaction_data = json.loads(request_doc.data or "{}")
-		redirect_url = transaction_data.get("redirect_to")
 		merchant_order_id = _get_merchant_order_id(request_doc)
 
-	if not redirect_url:
-		redirect_url = get_url(
-			"/api/method/payments.payment_gateways.doctype.phonepe_settings.phonepe_settings.process_redirect"
-			f"?{urlencode({'token': ir_name, 'merchant_order_id': merchant_order_id})}"
-		)
+	redirect_url = get_url(
+		"/api/method/payments.payment_gateways.doctype.phonepe_settings.phonepe_settings.process_redirect"
+		f"?{urlencode({'token': ir_name, 'merchant_order_id': merchant_order_id})}"
+	)
 
 	payload = {
 		"merchantOrderId": merchant_order_id,
@@ -234,7 +278,7 @@ def check_payment_status(merchant_order_id):
 	"""Query PhonePe PG v2 Order Status API."""
 	config = get_phonepe_config()
 	access_token = get_access_token(config)
-	request_url = config["status_url"].format(merchant_order_id=merchant_order_id)
+	request_url = f"{config['status_url'].format(merchant_order_id=merchant_order_id)}?errorContext=true"
 
 	return make_get_request(
 		request_url,
@@ -263,13 +307,18 @@ def _apply_payment_status(request_doc, payment_status_response):
 	redirect_to = transaction_data.get("redirect_to") or None
 	redirect_message = transaction_data.get("redirect_message") or None
 
-	if payment_status_response.get("state") == "COMPLETED":
+	if request_doc.status == "Completed":
+		redirect_url = (
+			f"/payment-success?doctype={transaction_data.reference_doctype}&docname={transaction_data.reference_docname}"
+		)
+		status_code = 200
+	elif payment_status_response.get("state") == "COMPLETED":
 		phonepe_order_id = payment_status_response.get("orderId")
 		phonepe_payment_id = _extract_phonepe_transaction_id(payment_status_response)
 		update_params = {}
 		if phonepe_order_id:
-			update_params["order_id"] = phonepe_order_id
-			transaction_data["order_id"] = phonepe_order_id
+			update_params["phonepe_order_id"] = phonepe_order_id
+			transaction_data["phonepe_order_id"] = phonepe_order_id
 		if phonepe_payment_id:
 			update_params["phonepe_payment_id"] = phonepe_payment_id
 			transaction_data["phonepe_payment_id"] = phonepe_payment_id

@@ -1,12 +1,15 @@
 # Copyright (c) 2024, Frappe Technologies and Contributors
 # See license.txt
 
+import datetime
 import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import frappe
 from frappe.tests import IntegrationTestCase
+from frappe.utils import now_datetime
+from frappe.utils.password import get_decrypted_password
 
 from payments.payment_gateways.doctype.phonepe_settings import phonepe_settings
 
@@ -96,7 +99,8 @@ class TestPhonePeSettings(IntegrationTestCase):
 		ir = frappe.get_doc("Integration Request", ir_name)
 		self.assertEqual(ir.status, "Completed")
 		data = json.loads(ir.data)
-		self.assertEqual(data["order_id"], "OMO123456")
+		self.assertEqual(data["phonepe_order_id"], "OMO123456")
+		self.assertNotEqual(data.get("order_id"), "OMO123456")
 		self.assertEqual(data["phonepe_payment_id"], "TXN987654")
 
 	def test_order_payment_failure_keeps_queued_status(self):
@@ -154,3 +158,117 @@ class TestPhonePeSettings(IntegrationTestCase):
 
 		ir.reload()
 		self.assertEqual(ir.status, "Completed")
+
+	def test_get_access_token_caches_and_refreshes_before_expiry(self):
+		settings = frappe.get_doc("PhonePe Settings", "PhonePe Settings")
+		settings.clear_cached_token()
+		config = settings.get_config()
+
+		future_epoch = int((datetime.datetime.now(datetime.UTC) + datetime.timedelta(hours=1)).timestamp())
+		with patch.object(
+			phonepe_settings,
+			"make_post_request",
+			return_value={"access_token": "tok_cached_1", "expires_at": future_epoch},
+		) as mock_post:
+			first = phonepe_settings.get_access_token(config)
+			second = phonepe_settings.get_access_token(config)
+
+		self.assertEqual(first, "tok_cached_1")
+		self.assertEqual(second, "tok_cached_1")
+		mock_post.assert_called_once()
+		self.assertEqual(
+			get_decrypted_password("PhonePe Settings", "PhonePe Settings", fieldname="token"),
+			"tok_cached_1",
+		)
+
+		# Within the 60-second buffer before expire_at, token should refresh
+		near_expiry = now_datetime() + datetime.timedelta(seconds=30)
+		frappe.db.set_single_value("PhonePe Settings", "expire_at", near_expiry, update_modified=False)
+		with patch.object(
+			phonepe_settings,
+			"make_post_request",
+			return_value={"access_token": "tok_refreshed_2", "expires_at": future_epoch},
+		) as mock_post:
+			refreshed = phonepe_settings.get_access_token(config)
+
+		self.assertEqual(refreshed, "tok_refreshed_2")
+		mock_post.assert_called_once()
+
+	def test_clear_cached_token_on_config_change(self):
+		settings = frappe.get_doc("PhonePe Settings", "PhonePe Settings")
+		config = settings.get_config()
+		future_epoch = int((datetime.datetime.now(datetime.UTC) + datetime.timedelta(hours=1)).timestamp())
+		with patch.object(
+			phonepe_settings,
+			"make_post_request",
+			return_value={"access_token": "tok_old", "expires_at": future_epoch},
+		):
+			phonepe_settings.get_access_token(config)
+
+		settings.reload()
+		settings.client_id = "new_client_id"
+		settings.flags.ignore_mandatory = True
+		settings.save(ignore_permissions=True)
+
+		settings.reload()
+		self.assertIsNone(
+			get_decrypted_password("PhonePe Settings", "PhonePe Settings", fieldname="token", raise_exception=False)
+		)
+		self.assertIsNone(settings.expire_at)
+
+	def test_apply_payment_status_is_idempotent_when_already_completed(self):
+		settings = frappe.get_doc("PhonePe Settings", "PhonePe Settings")
+		payment_url = settings.get_payment_url(
+			amount=100,
+			currency="INR",
+			title="Idempotency Test",
+			reference_doctype="User",
+			reference_docname="Administrator",
+		)
+		ir_name = payment_url.split("token=")[-1]
+		ir = frappe.get_doc("Integration Request", ir_name)
+		ir.db_set("status", "Completed")
+		ir.reload()
+
+		status_resp = {
+			"state": "COMPLETED",
+			"orderId": "OMO123",
+			"paymentDetails": [{"state": "COMPLETED", "transactionId": "TXN123"}],
+		}
+		with patch.object(frappe, "get_doc") as mock_get_doc:
+			res = phonepe_settings._apply_payment_status(ir, status_resp)
+
+		mock_get_doc.assert_not_called()
+		self.assertEqual(res["status"], 200)
+		self.assertIn("/payment-success", res["redirect_to"])
+
+	def test_initiate_payment_always_uses_process_redirect_url(self):
+		settings = frappe.get_doc("PhonePe Settings", "PhonePe Settings")
+		payment_url = settings.get_payment_url(
+			amount=100,
+			currency="INR",
+			title="Redirect Test",
+			redirect_to="https://example.com/course-page",
+			reference_doctype="User",
+			reference_docname="Administrator",
+		)
+		ir_name = payment_url.split("token=")[-1]
+
+		with (
+			patch.object(phonepe_settings, "get_access_token", return_value="tok_123"),
+			patch.object(
+				phonepe_settings,
+				"make_post_request",
+				return_value={"redirectUrl": "https://mercury-uat.phonepe.com/pay/abc"},
+			) as mock_post,
+		):
+			checkout_url = phonepe_settings.initiate_payment(
+				"Administrator", 10000, description="Redirect Test", integration_request=ir_name
+			)
+
+		self.assertEqual(checkout_url, "https://mercury-uat.phonepe.com/pay/abc")
+		sent_payload = json.loads(mock_post.call_args.kwargs["data"])
+		sent_redirect = sent_payload["paymentFlow"]["merchantUrls"]["redirectUrl"]
+		self.assertIn("process_redirect", sent_redirect)
+		self.assertIn(f"token={ir_name}", sent_redirect)
+		self.assertIn("merchant_order_id=Administrator", sent_redirect)
