@@ -73,7 +73,7 @@ from frappe.integrations.utils import (
 	make_get_request,
 	make_post_request,
 )
-from frappe.model.document import Document
+from frappe.model.document import Document, get_controller
 from frappe.rate_limiter import rate_limit
 from frappe.utils import call_hook_method, cint, flt, get_timestamp, get_url
 
@@ -624,24 +624,24 @@ def get_api_key():
 	return controller.api_key
 
 
-# nosemgrep: guest-whitelisted-method, missing-argument-type-hint
+# nosemgrep: guest-whitelisted-method
 @frappe.whitelist(allow_guest=True, methods=["POST"])
 @rate_limit(limit=10, seconds=60)
-def get_order(doctype, docname):
+def get_order(doctype: str, docname: str | int):
 	# Order returned to be consumed by razorpay.js
-	doc = frappe.get_doc(doctype, docname)
 	try:
 		# Do not use run_method here as it fails silently
-		return doc.get_razorpay_order()
+		get_razorpay_order = get_controller(doctype).get_razorpay_order
+		return get_razorpay_order(frappe.get_doc(doctype, docname))
 	except AttributeError:
 		frappe.log_error(frappe.get_traceback(), _("Controller method get_razorpay_order missing"))
 		frappe.throw(_("Could not create Razorpay order. Please contact Administrator"))
 
 
-# nosemgrep: guest-whitelisted-method, missing-argument-type-hint
+# nosemgrep: guest-whitelisted-method
 @frappe.whitelist(allow_guest=True, methods=["POST"])
 @rate_limit(limit=10, seconds=60)
-def order_payment_success(integration_request, params):
+def order_payment_success(integration_request: str, params: str):
 	"""Called by razorpay.js on order payment success, the params
 	contains razorpay_payment_id, razorpay_order_id, razorpay_signature
 	that is updated in the data field of integration request
@@ -668,10 +668,10 @@ def order_payment_success(integration_request, params):
 	controller.authorize_payment()
 
 
-# nosemgrep: guest-whitelisted-method, missing-argument-type-hint
+# nosemgrep: guest-whitelisted-method
 @frappe.whitelist(allow_guest=True, methods=["POST"])
 @rate_limit(limit=10, seconds=60)
-def order_payment_failure(integration_request, params):
+def order_payment_failure(integration_request: str, params: str):
 	"""Called by razorpay.js on failure
 
 	Args:

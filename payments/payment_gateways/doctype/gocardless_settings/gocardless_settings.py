@@ -9,7 +9,7 @@ import gocardless_pro
 from frappe import _
 from frappe.integrations.utils import create_request_log
 from frappe.model.document import Document
-from frappe.utils import call_hook_method, cint, flt, get_url
+from frappe.utils import call_hook_method, cint, cstr, flt, get_url
 
 
 class GoCardlessSettings(Document):
@@ -200,7 +200,7 @@ class GoCardlessSettings(Document):
 
 
 def get_gateway_controller(doc):
-	payment_request = frappe.get_doc("Payment Request", doc)
+	payment_request = frappe.get_doc("Payment Request", cstr(doc))
 	return frappe.db.get_value("Payment Gateway", payment_request.payment_gateway, "gateway_controller")
 
 
