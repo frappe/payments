@@ -4,6 +4,7 @@ import json
 
 import frappe
 from frappe import _
+from frappe.utils import cstr
 
 from payments.payment_gateways.doctype.paytm_settings.paytm_settings import (
 	get_paytm_config,
@@ -17,9 +18,10 @@ def get_context(context):
 	paytm_config = get_paytm_config()
 
 	try:
-		validate_integration_request(frappe.form_dict["order_id"])
+		order_id = cstr(frappe.form_dict["order_id"])
+		validate_integration_request(order_id)
 
-		doc = frappe.get_doc("Integration Request", frappe.form_dict["order_id"])
+		doc = frappe.get_doc("Integration Request", order_id)
 
 		context.payment_details = get_paytm_params(json.loads(doc.data), doc.name, paytm_config)
 
