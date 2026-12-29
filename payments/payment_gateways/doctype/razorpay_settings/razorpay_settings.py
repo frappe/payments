@@ -73,7 +73,8 @@ from frappe.integrations.utils import (
 	make_get_request,
 	make_post_request,
 )
-from frappe.model.document import Document
+from frappe.model.document import Document, get_controller
+from frappe.rate_limiter import rate_limit
 from frappe.utils import call_hook_method, cint, flt, get_timestamp, get_url
 
 from payments.utils import create_payment_gateway
@@ -385,6 +386,7 @@ class RazorpaySettings(Document):
 					),
 					data=payment_options,
 				)
+				integration_request.db_set("request_id", order.get("id"))
 				order["integration_request"] = integration_request.name
 				return order  # Order returned to be consumed by razorpay.js
 			except Exception:
@@ -395,8 +397,10 @@ class RazorpaySettings(Document):
 		self.data = frappe._dict(data)
 
 		try:
-			self.integration_request = frappe.get_doc("Integration Request", self.data.token)
-			self.integration_request.update_status(self.data, "Queued")
+			self.integration_request = get_open_integration_request(self.data.token)
+			self.integration_request.update_status(
+				{"razorpay_payment_id": self.data.razorpay_payment_id}, "Queued"
+			)
 			return self.authorize_payment()
 
 		except Exception:
@@ -419,23 +423,27 @@ class RazorpaySettings(Document):
 		"""
 		data = json.loads(self.integration_request.data)
 		settings = self.get_settings(data)
+		payment_id = data.get("razorpay_payment_id")
+		reference_doctype = self.integration_request.reference_doctype
+		reference_docname = self.integration_request.reference_docname
 
 		try:
 			resp = make_get_request(
-				f"https://api.razorpay.com/v1/payments/{self.data.razorpay_payment_id}",
+				f"https://api.razorpay.com/v1/payments/{payment_id}",
 				auth=(settings.api_key, settings.api_secret),
 			)
+			payment_status = resp.get("status") if self.is_payment_for_order(resp, payment_id, data) else None
 
-			if resp.get("status") == "authorized":
+			if payment_status == "authorized":
 				self.integration_request.update_status(data, "Authorized")
 				self.flags.status_changed_to = "Authorized"
 
-			elif resp.get("status") == "captured":
+			elif payment_status == "captured":
 				self.integration_request.update_status(data, "Completed")
 				self.flags.status_changed_to = "Completed"
 
 			elif data.get("subscription_id"):
-				if resp.get("status") == "refunded":
+				if payment_status == "refunded":
 					# if subscription start date is in future then
 					# razorpay refunds the amount after authorizing the card details
 					# thus changing status to Verified
@@ -454,13 +462,13 @@ class RazorpaySettings(Document):
 		redirect_to = data.get("redirect_to") or None
 		redirect_message = data.get("redirect_message") or None
 		if self.flags.status_changed_to in ("Authorized", "Verified", "Completed"):
-			if self.data.reference_doctype and self.data.reference_docname:
+			if reference_doctype and reference_docname:
 				custom_redirect_to = None
 				try:
 					frappe.flags.data = data
-					custom_redirect_to = frappe.get_doc(
-						self.data.reference_doctype, self.data.reference_docname
-					).run_method("on_payment_authorized", self.flags.status_changed_to)
+					custom_redirect_to = frappe.get_doc(reference_doctype, reference_docname).run_method(
+						"on_payment_authorized", self.flags.status_changed_to
+					)
 
 				except Exception:
 					frappe.log_error(frappe.get_traceback())
@@ -468,9 +476,7 @@ class RazorpaySettings(Document):
 				if custom_redirect_to:
 					redirect_to = custom_redirect_to
 
-			redirect_url = (
-				f"payment-success?doctype={self.data.reference_doctype}&docname={self.data.reference_docname}"
-			)
+			redirect_url = f"payment-success?doctype={reference_doctype}&docname={reference_docname}"
 		else:
 			redirect_url = "payment-failed"
 
@@ -480,6 +486,14 @@ class RazorpaySettings(Document):
 			redirect_url += "&" + urlencode({"redirect_message": redirect_message})
 
 		return {"redirect_to": redirect_url, "status": status}
+
+	def is_payment_for_order(self, payment: dict, payment_id: str | None, data: dict) -> bool:
+		order_id = self.integration_request.request_id or data.get("order_id")
+		return (
+			bool(payment_id and order_id)
+			and payment.get("id") == payment_id
+			and payment.get("order_id") == order_id
+		)
 
 	def get_settings(self, data):
 		settings = frappe._dict(
@@ -603,7 +617,7 @@ def capture_payment(is_sandbox=False, sanbox_response=None):
 							data.get("razorpay_payment_id")
 						),
 						auth=(settings.api_key, settings.api_secret),
-						data={"amount": data.get("amount")},
+						data={"amount": resp.get("amount")},
 					)
 
 			if resp.get("status") == "captured":
@@ -617,26 +631,30 @@ def capture_payment(is_sandbox=False, sanbox_response=None):
 			frappe.log_error(doc.error, f"{doc.name} Failed")
 
 
-@frappe.whitelist(allow_guest=True)
+@frappe.whitelist(allow_guest=True, methods=["POST"], rate_limit=None)  # nosemgrep: guest-whitelisted-method
 def get_api_key():
 	controller = frappe.get_doc("Razorpay Settings")
 	return controller.api_key
 
 
-@frappe.whitelist(allow_guest=True)
-def get_order(doctype, docname):
+# nosemgrep: guest-whitelisted-method
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+@rate_limit(limit=10, seconds=60)
+def get_order(doctype: str, docname: str | int):
 	# Order returned to be consumed by razorpay.js
-	doc = frappe.get_doc(doctype, docname)
 	try:
 		# Do not use run_method here as it fails silently
-		return doc.get_razorpay_order()
+		get_razorpay_order = get_controller(doctype).get_razorpay_order
+		return get_razorpay_order(frappe.get_doc(doctype, docname))
 	except AttributeError:
 		frappe.log_error(frappe.get_traceback(), _("Controller method get_razorpay_order missing"))
 		frappe.throw(_("Could not create Razorpay order. Please contact Administrator"))
 
 
-@frappe.whitelist(allow_guest=True)
-def order_payment_success(integration_request, params):
+# nosemgrep: guest-whitelisted-method
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+@rate_limit(limit=10, seconds=60)
+def order_payment_success(integration_request: str, params: str):
 	"""Called by razorpay.js on order payment success, the params
 	contains razorpay_payment_id, razorpay_order_id, razorpay_signature
 	that is updated in the data field of integration request
@@ -646,25 +664,28 @@ def order_payment_success(integration_request, params):
 	        params (string): Params to be updated for integration request.
 	"""
 	params = json.loads(params)
-	integration = frappe.get_doc("Integration Request", integration_request)
+	integration = get_open_integration_request(integration_request)
 
 	# Update integration request
-	integration.update_status(params, integration.status)
+	gateway_response = {
+		key: params[key]
+		for key in ("razorpay_payment_id", "razorpay_order_id", "razorpay_signature")
+		if key in params
+	}
+	integration.update_status(gateway_response, integration.status)
 	integration.reload()
 
-	data = json.loads(integration.data)
 	controller = frappe.get_doc("Razorpay Settings")
-
-	# Update payment and integration data for payment controller object
 	controller.integration_request = integration
-	controller.data = frappe._dict(data)
 
 	# Authorize payment
 	controller.authorize_payment()
 
 
-@frappe.whitelist(allow_guest=True)
-def order_payment_failure(integration_request, params):
+# nosemgrep: guest-whitelisted-method
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+@rate_limit(limit=10, seconds=60)
+def order_payment_failure(integration_request: str, params: str):
 	"""Called by razorpay.js on failure
 
 	Args:
@@ -673,8 +694,8 @@ def order_payment_failure(integration_request, params):
 	"""
 	frappe.log_error(params, "Razorpay Payment Failure")
 	params = json.loads(params)
-	integration = frappe.get_doc("Integration Request", integration_request)
-	integration.update_status(params, integration.status)
+	integration = get_open_integration_request(integration_request)
+	integration.update_status({"error": params.get("error")}, integration.status)
 
 
 def convert_rupee_to_paisa(**kwargs):
@@ -684,7 +705,7 @@ def convert_rupee_to_paisa(**kwargs):
 	frappe.conf.converted_rupee_to_paisa = True
 
 
-@frappe.whitelist(allow_guest=True)
+@frappe.whitelist(allow_guest=True, methods=["POST"], rate_limit=None)  # nosemgrep: guest-whitelisted-method
 def razorpay_subscription_callback():
 	try:
 		data = frappe.local.form_dict
@@ -742,3 +763,15 @@ def validate_payment_callback(data):
 
 def handle_subscription_notification(doctype, docname):
 	call_hook_method("handle_subscription_notification", doctype=doctype, docname=docname)
+
+
+def get_open_integration_request(name):
+	integration_request = frappe.get_doc("Integration Request", name)
+
+	if integration_request.integration_request_service != "Razorpay":
+		frappe.throw(_("Invalid Token"))
+
+	if integration_request.status in ("Authorized", "Completed"):
+		frappe.throw(_("This payment is already complete"))
+
+	return integration_request

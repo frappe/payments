@@ -4,11 +4,13 @@ import json
 
 import frappe
 from frappe import _
-from frappe.utils import cint, fmt_money
+from frappe.rate_limiter import rate_limit
+from frappe.utils import cint, cstr, fmt_money
 
 from payments.payment_gateways.doctype.stripe_settings.stripe_settings import (
 	get_gateway_controller,
 )
+from payments.utils.utils import set_reference_as_text
 
 no_cache = 1
 
@@ -31,7 +33,7 @@ def get_context(context):
 	# all these keys exist in form_dict
 	if not (set(expected_keys) - set(list(frappe.form_dict))):
 		for key in expected_keys:
-			context[key] = frappe.form_dict[key]
+			context[key] = cstr(frappe.form_dict[key])
 		gateway_controller = get_gateway_controller(
 			context.reference_doctype, context.reference_docname, context.payment_gateway
 		)
@@ -41,12 +43,8 @@ def get_context(context):
 		context["amount"] = fmt_money(amount=context["amount"], currency=context["currency"])
 
 		if is_a_subscription(context.reference_doctype, context.reference_docname):
-			payment_plan = frappe.db.get_value(
-				context.reference_doctype, context.reference_docname, "payment_plan"
-			)
-			recurrence = frappe.db.get_value("Payment Plan", payment_plan, "recurrence")
-
-			context["amount"] = context["amount"] + " " + _(recurrence)
+			if billing_cycle := get_billing_cycle(context.reference_doctype, context.reference_docname):
+				context["amount"] += " " + billing_cycle
 
 	else:
 		frappe.redirect_to_message(
@@ -70,7 +68,8 @@ def get_header_image(doc, gateway_controller):
 
 
 # Guest checkout: buyers pay without a site account.
-@frappe.whitelist(allow_guest=True)  # nosemgrep
+@frappe.whitelist(allow_guest=True, methods=["POST"])  # nosemgrep
+@rate_limit(limit=10, seconds=60)
 def make_payment(
 	stripe_token_id: str,
 	data: str,
@@ -81,6 +80,7 @@ def make_payment(
 	data = json.loads(data)
 
 	data.update({"stripe_token_id": stripe_token_id})
+	set_reference_as_text(data)
 
 	gateway_controller = get_gateway_controller(reference_doctype, reference_docname, payment_gateway)
 
@@ -99,3 +99,21 @@ def is_a_subscription(reference_doctype, reference_docname):
 	if not frappe.get_meta(reference_doctype).has_field("is_a_subscription"):
 		return False
 	return frappe.db.get_value(reference_doctype, reference_docname, "is_a_subscription")
+
+
+def get_billing_cycle(reference_doctype, reference_docname):
+	# plans copied from a Subscription share one billing cycle
+	plan = frappe.db.get_value(
+		"Subscription Plan Detail",
+		{"parenttype": reference_doctype, "parent": reference_docname, "parentfield": "subscription_plans"},
+		"plan",
+	)
+	if not plan:
+		return
+
+	interval, count = frappe.db.get_value(
+		"Subscription Plan", plan, ["billing_interval", "billing_interval_count"]
+	)
+	if count == 1:
+		return _("per {0}").format(_(interval))
+	return _("per {0}-{1} period").format(count, _(interval))

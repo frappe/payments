@@ -2,7 +2,7 @@
 # See license.txt
 
 from json import dumps
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlparse
 
 import frappe
@@ -12,11 +12,13 @@ from erpnext.accounts.doctype.pos_opening_entry.test_pos_opening_entry import cr
 from erpnext.accounts.doctype.pos_profile.test_pos_profile import make_pos_profile
 from frappe.utils import set_request
 
+from payments.patches.v1_0 import set_phone_number_on_phone_payment_requests
 from payments.payment_gateways.doctype.mpesa_settings.mpesa_settings import (
 	create_mode_of_payment,
 	generate_stk_push,
 	get_account_balance,
 	process_balance_info,
+	record_payment,
 	verify_transaction,
 )
 from payments.tests.utils import PaymentsTestSuite
@@ -93,6 +95,28 @@ class TestMpesaSettings(PaymentsTestSuite):
 		callback_response["Body"]["stkCallback"]["ResultCode"] = 1032
 		verify_callback(callback_response, token)
 		self.assertEqual(frappe.db.get_value("Integration Request", checkout_id, "status"), "Failed")
+
+	@patch("payments.payment_gateways.doctype.mpesa_settings.mpesa_settings.MpesaConnector")
+	def test_stk_push_goes_to_phone_number(self, mock_connector, mock_stk_push, mock_get_account_balance):
+		mock_stk_push.side_effect = generate_stk_push
+		mock_connector.return_value.stk_push.side_effect = (
+			lambda **kwargs: get_payment_request_response_payload(kwargs["amount"])
+		)
+		set_request(method="POST", base_url="https://pos.example.com")
+		settings = frappe.get_doc("Mpesa Settings", "Payment")
+		stk_push = mock_connector.return_value.stk_push
+
+		settings.request_for_payment(
+			payment_gateway="Mpesa-Payment",
+			phone_number="0712345678",
+			sender="customer@example.com",
+			request_amount=100,
+		)
+		self.assertEqual(stk_push.call_args.kwargs["phone_number"], "254712345678")
+
+		# older requests only have the number in sender
+		settings.request_for_payment(payment_gateway="Mpesa-Payment", sender="0798765432", request_amount=100)
+		self.assertEqual(stk_push.call_args.kwargs["phone_number"], "254798765432")
 
 	@patch("payments.payment_gateways.doctype.mpesa_settings.mpesa_settings.MpesaConnector")
 	def test_balance_callback_url_carries_token(
@@ -205,6 +229,11 @@ class TestMpesaSettings(PaymentsTestSuite):
 		# test payment request creation
 		self.assertEqual(pr.payment_gateway, "Mpesa-Payment")
 
+		# older requests kept the number in To, and the patch moves it to Phone Number
+		frappe.db.set_value("Payment Request", pr.name, {"phone_number": None, "email_to": "093456543894"})
+		set_phone_number_on_phone_payment_requests.execute()
+		self.assertEqual(frappe.db.get_value("Payment Request", pr.name, "phone_number"), "093456543894")
+
 		integration_req_id = frappe.db.get_value(
 			"Integration Request",
 			{
@@ -236,6 +265,9 @@ class TestMpesaSettings(PaymentsTestSuite):
 		pos_invoice.reload()
 		self.assertEqual(pos_invoice.mpesa_receipt_number, "LGR7OWQX0R")
 
+		# a prompt answered with the last one waits, then must not tell the till a second time
+		self.assertFalse(record_payment(pr.doctype, pr.name)[1])
+
 		# replaying the callback after the transaction is settled must not change anything
 		replayed_response = get_payment_callback_payload(
 			Amount=500, CheckoutRequestID=integration_req_id, MpesaReceiptNumber="FAKE12345"
@@ -255,6 +287,48 @@ class TestMpesaSettings(PaymentsTestSuite):
 		pr.cancel()
 		pr.delete()
 		pos_invoice.delete()
+
+	def test_payment_that_is_not_recorded_keeps_its_prompt_completed(
+		self, mock_stk_push, mock_get_account_balance
+	):
+		callback_tokens = {}
+		mock_stk_push.side_effect = mock_stk_push_response(callback_tokens)
+		reference = frappe.new_doc("ToDo", description="Stands in for a request that stays unpaid").insert()
+		payment_request = MagicMock(grand_total=500, reference_name="SINV-TEST", doctype="ToDo")
+		payment_request.name = reference.name
+		get_doc = frappe.get_doc
+
+		# booking fails, or an app that overrides the request skips it silently
+		for outcome in (frappe.ValidationError("Books are closed"), None):
+			payment_request.run_method.side_effect = outcome
+			payment_request.log_error.reset_mock()
+			callback_tokens.clear()
+			frappe.get_doc("Mpesa Settings", "Payment").request_for_payment(
+				payment_gateway="Mpesa-Payment",
+				phone_number="0712345678",
+				request_amount=500,
+				reference_doctype="ToDo",
+				reference_docname=reference.name,
+			)
+			checkout_id = next(iter(callback_tokens))
+			with (
+				patch(
+					"payments.payment_gateways.doctype.mpesa_settings.mpesa_settings.frappe.get_doc",
+					side_effect=lambda *args, **kwargs: payment_request
+					if args == ("ToDo", reference.name)
+					else get_doc(*args, **kwargs),
+				),
+				patch.object(frappe.db, "rollback") as rollback,
+			):
+				verify_callback(
+					get_payment_callback_payload(Amount=500, CheckoutRequestID=checkout_id),
+					callback_tokens[checkout_id],
+				)
+
+			payment_request.run_method.assert_called_with("on_payment_authorized", "Completed")
+			payment_request.log_error.assert_called_once()
+			self.assertEqual(rollback.called, bool(outcome))
+			self.assertEqual(frappe.db.get_value("Integration Request", checkout_id, "status"), "Completed")
 
 	@PaymentsTestSuite.change_settings(
 		"Accounts Settings", {"allow_multi_currency_invoices_against_single_party_account": 1}
@@ -396,6 +470,19 @@ class TestMpesaSettings(PaymentsTestSuite):
 
 		# now one request is completed
 		# second integration request fails
+		declined_response = get_payment_callback_payload(CheckoutRequestID=integration_req_ids[1])
+		declined_response["Body"]["stkCallback"].update(
+			ResultCode=1032, ResultDesc="Request cancelled by user"
+		)
+		verify_callback(declined_response, callback_tokens[integration_req_ids[1]])
+		answers = frappe.get_all(
+			"Comment",
+			{"reference_name": pr.name, "comment_type": "Info", "content": ["like", "%pa%"]},
+			pluck="content",
+		)
+		self.assertIn("did not pay: Request cancelled by user", answers)
+		self.assertTrue([answer for answer in answers if f"receipt {mpesa_receipt_numbers[0]}" in answer])
+
 		# now retrying payment request should make only one integration request again
 		pr = pos_invoice.create_payment_request()
 		new_integration_req_ids = frappe.get_all(

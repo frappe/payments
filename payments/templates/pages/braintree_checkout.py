@@ -5,12 +5,14 @@ import json
 
 import frappe
 from frappe import _
+from frappe.rate_limiter import rate_limit
 from frappe.utils import flt
 
 from payments.payment_gateways.doctype.braintree_settings.braintree_settings import (
 	get_client_token,
 	get_gateway_controller,
 )
+from payments.utils.utils import set_reference_as_text
 
 no_cache = 1
 
@@ -52,11 +54,13 @@ def get_context(context):
 
 
 # Guest checkout: buyers pay without a site account.
-@frappe.whitelist(allow_guest=True)  # nosemgrep
+@frappe.whitelist(allow_guest=True, methods=["POST"])  # nosemgrep
+@rate_limit(limit=10, seconds=60)
 def make_payment(payload_nonce: str, data: str, reference_doctype: str, reference_docname: str):
 	data = json.loads(data)
 
 	data.update({"payload_nonce": payload_nonce})
+	set_reference_as_text(data)
 
 	gateway_controller = get_gateway_controller(reference_docname)
 	data = frappe.get_doc("Braintree Settings", gateway_controller).create_payment_request(data)

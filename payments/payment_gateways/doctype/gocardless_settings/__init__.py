@@ -9,7 +9,7 @@ import json
 import frappe
 
 
-@frappe.whitelist(allow_guest=True)
+@frappe.whitelist(allow_guest=True, methods=["POST"], rate_limit=None)  # nosemgrep: guest-whitelisted-method
 def webhooks():
 	r = frappe.request
 	if not r:

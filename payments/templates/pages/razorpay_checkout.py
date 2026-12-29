@@ -4,7 +4,8 @@ import json
 
 import frappe
 from frappe import _
-from frappe.utils import cint, flt
+from frappe.rate_limiter import rate_limit
+from frappe.utils import cint, cstr, flt
 
 from payments.utils.utils import validate_integration_request
 
@@ -28,16 +29,17 @@ def get_context(context):
 	context.api_key = get_api_key()
 
 	try:
-		validate_integration_request(frappe.form_dict["token"])
+		token = cstr(frappe.form_dict["token"])
+		validate_integration_request(token)
 
-		doc = frappe.get_doc("Integration Request", frappe.form_dict["token"])
+		doc = frappe.get_doc("Integration Request", token)
 
 		payment_details = json.loads(doc.data)
 
 		for key in expected_keys:
 			context[key] = payment_details[key]
 
-		context["token"] = frappe.form_dict["token"]
+		context["token"] = token
 		context["amount"] = flt(context["amount"])
 		context["subscription_id"] = (
 			payment_details["subscription_id"] if payment_details.get("subscription_id") else ""
@@ -64,29 +66,12 @@ def get_api_key():
 
 
 # Guest checkout: buyers pay without a site account.
-@frappe.whitelist(allow_guest=True)  # nosemgrep
-def make_payment(
-	razorpay_payment_id: str,
-	options: str | dict,
-	reference_doctype: str,
-	reference_docname: str,
-	token: str,
-):
-	data = {}
-
-	if isinstance(options, str):
-		data = json.loads(options)
-
-	data.update(
-		{
-			"razorpay_payment_id": razorpay_payment_id,
-			"reference_docname": reference_docname,
-			"reference_doctype": reference_doctype,
-			"token": token,
-		}
+@frappe.whitelist(allow_guest=True, methods=["POST"])  # nosemgrep
+@rate_limit(limit=10, seconds=60)
+def make_payment(razorpay_payment_id: str, token: str):
+	data = frappe.get_doc("Razorpay Settings").create_request(
+		{"razorpay_payment_id": razorpay_payment_id, "token": token}
 	)
-
-	data = frappe.get_doc("Razorpay Settings").create_request(data)
 	# Also reachable over GET, which Frappe does not commit, and the payment must be recorded.
 	frappe.db.commit()  # nosemgrep
 	return data

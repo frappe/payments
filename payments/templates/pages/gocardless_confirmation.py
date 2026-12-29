@@ -3,6 +3,7 @@
 
 import frappe
 from frappe import _
+from frappe.rate_limiter import rate_limit
 
 from payments.payment_gateways.doctype.gocardless_settings.gocardless_settings import (
 	get_gateway_controller,
@@ -31,8 +32,10 @@ def get_context(context):
 		raise frappe.Redirect
 
 
-@frappe.whitelist(allow_guest=True)
-def confirm_payment(redirect_flow_id, reference_doctype, reference_docname):
+# nosemgrep: guest-whitelisted-method
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+@rate_limit(limit=10, seconds=60)
+def confirm_payment(redirect_flow_id: str, reference_doctype: str, reference_docname: str):
 	client = gocardless_initialization(reference_docname)
 
 	try:

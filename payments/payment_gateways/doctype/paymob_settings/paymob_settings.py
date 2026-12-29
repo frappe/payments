@@ -155,7 +155,7 @@ class PaymobSettings(Document):
 			frappe.throw(_("Could not create Paymob order"))
 
 
-@frappe.whitelist(allow_guest=True)
+@frappe.whitelist(allow_guest=True, methods=["POST"], rate_limit=None)  # nosemgrep: guest-whitelisted-method
 def callback():
 	try:
 		incoming_hmac = frappe.request.args.get("hmac") or frappe.request.form.get("hmac")
