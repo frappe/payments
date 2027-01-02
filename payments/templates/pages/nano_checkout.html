@@ -1,0 +1,42 @@
+{% extends "templates/web.html" %}
+
+{% block title %} Payment {% endblock %}
+
+{%- block header -%}
+{% endblock %}
+
+{% block script %}
+<script>{% include "templates/includes/nano_checkout.js" %}</script>
+{% endblock %}
+
+{%- block page_content -%}
+
+<div class="nano" id="payment-section">
+	<div class="col-sm-10 col-sm-offset-2">
+		<h4 class="text-center">{{ description or title }}</h4>
+		<p class="text-center text-muted">{{ amount }} {{ currency }}</p>
+
+		<div class="form-group">
+			<label>{{ _("Send exactly") }}</label>
+			<div><code id="nano-amount">{{ amount_xno }}</code> XNO</div>
+			<small class="text-muted">{{ _("Amount in raw") }}: <code>{{ amount_raw }}</code></small>
+		</div>
+		<div class="form-group">
+			<label>{{ _("To account") }}</label>
+			<div><code id="nano-account" style="word-break: break-all;">{{ account }}</code></div>
+		</div>
+		<p class="text-muted">
+			{{ _("The amount identifies your order, so send it exactly as shown. Opening the link below fills it in for you.") }}
+		</p>
+		<a class="btn btn-primary btn-sm" href="{{ uri }}">{{ _("Open in wallet") }}</a>
+		<button class="btn btn-default btn-sm" id="nano-check">{{ _("I have paid") }}</button>
+
+		<div class="outcome text-center" style="margin-top: 15px;">
+			<div class="pending" hidden>{{ _("Payment not received yet. This page checks again every few seconds.") }}</div>
+			<div class="error" hidden>{{ _("Could not check the payment. Please try again.") }}</div>
+			<div class="success" hidden>{{ _("Your payment has been received.") }}</div>
+		</div>
+	</div>
+</div>
+
+{% endblock %}
