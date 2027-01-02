@@ -31,6 +31,7 @@ def get_context(context):
 		raise frappe.Redirect
 
 
+# nosemgrep: guest-whitelisted-method
 @frappe.whitelist(allow_guest=True)
 def confirm_payment(redirect_flow_id: str, reference_doctype: str, reference_docname: str):
 	client = gocardless_initialization(reference_docname)

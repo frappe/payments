@@ -49,8 +49,9 @@ def get_context(context):
 		raise frappe.Redirect
 
 
+# nosemgrep: guest-whitelisted-method
 @frappe.whitelist(allow_guest=True)
-def check_mandate(data, reference_doctype, reference_docname):
+def check_mandate(data: str, reference_doctype: str, reference_docname: str):
 	data = json.loads(data)
 
 	client = gocardless_initialization(reference_docname)

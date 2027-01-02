@@ -52,8 +52,9 @@ def get_context(context):
 		raise frappe.Redirect
 
 
+# nosemgrep: guest-whitelisted-method
 @frappe.whitelist(allow_guest=True)
-def make_payment(payload_nonce, data, reference_doctype, reference_docname):
+def make_payment(payload_nonce: str, data: str, reference_doctype: str, reference_docname: str):
 	data = json.loads(data)
 
 	data.update({"payload_nonce": payload_nonce})

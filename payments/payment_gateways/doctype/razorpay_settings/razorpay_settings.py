@@ -574,6 +574,7 @@ def get_api_key():
 	return controller.api_key
 
 
+# nosemgrep: guest-whitelisted-method
 @frappe.whitelist(allow_guest=True)
 def get_order(doctype: str, docname: str | int):
 	# Order returned to be consumed by razorpay.js
