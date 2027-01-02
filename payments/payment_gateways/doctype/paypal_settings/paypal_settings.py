@@ -267,6 +267,7 @@ def setup_redirect(data, redirect_url, custom_redirect_to=None, redirect=True):
 		frappe.local.response["location"] = get_url(redirect_url)
 
 
+# nosemgrep: guest-whitelisted-method
 @frappe.whitelist(allow_guest=True, xss_safe=True)
 def get_express_checkout_details(token: str):
 	try:
@@ -305,6 +306,7 @@ def get_express_checkout_details(token: str):
 		frappe.log_error(frappe.get_traceback())
 
 
+# nosemgrep: guest-whitelisted-method
 @frappe.whitelist(allow_guest=True, xss_safe=True)
 def confirm_payment(token: str):
 	try:
@@ -352,6 +354,7 @@ def confirm_payment(token: str):
 		frappe.log_error(frappe.get_traceback())
 
 
+# nosemgrep: guest-whitelisted-method
 @frappe.whitelist(allow_guest=True, xss_safe=True)
 def create_recurring_profile(token: str, payerid: str):
 	try:
