@@ -30,6 +30,18 @@ def set_status(event):
 
 	if resource_type == "mandates":
 		set_mandate_status(event)
+	elif resource_type == "payments":
+		set_payment_status(event)
+
+
+def set_payment_status(event):
+	"""Leave the work to a job: GoCardless sends events in batches and expects a quick answer."""
+	frappe.enqueue(
+		"payments.payment_gateways.doctype.gocardless_settings.payment_status.sync_payment",
+		queue="short",
+		enqueue_after_commit=True,
+		payment_id=event["links"]["payment"],
+	)
 
 
 def set_mandate_status(event):
