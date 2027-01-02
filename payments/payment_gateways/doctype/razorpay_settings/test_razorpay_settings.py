@@ -8,6 +8,7 @@ from frappe.tests import IntegrationTestCase, UnitTestCase
 
 from payments.payment_gateways.doctype.razorpay_settings.razorpay_settings import (
 	RazorpaySettings,
+	convert_rupee_to_paisa,
 	from_paise,
 	to_paise,
 )
@@ -25,6 +26,31 @@ class TestRazorpayMoney(UnitTestCase):
 	def test_from_paise_converts_integer_paise_to_major_units(self):
 		self.assertEqual(from_paise(10000), 100.0)
 		self.assertEqual(from_paise(9999), 99.99)
+
+
+class TestRazorpayCharge(IntegrationTestCase):
+	def test_order_rounds_amount_instead_of_truncating(self):
+		settings = frappe.get_single("Razorpay Settings")
+		settings.api_key = "rzp_test_key"
+		settings.api_secret = "secret"
+
+		# 19.99 * 100 is 1998.9999999999998, and truncating charges a paise short.
+		for amount in (19.99, "19.99"):
+			with (
+				self.subTest(amount=amount),
+				patch(f"{RazorpaySettings.__module__}.make_post_request", return_value={}) as post,
+			):
+				settings.create_order(amount=amount, currency="INR")
+
+				self.assertEqual(post.call_args.kwargs["data"]["amount"], 1999)
+
+	def test_subscription_addon_amount_is_integer_paise(self):
+		self.addCleanup(frappe.conf.pop, "converted_rupee_to_paisa", None)
+		addon = {"item": {"name": "Setup fee", "amount": 19.99, "currency": "INR"}, "quantity": 1}
+
+		convert_rupee_to_paisa(addons=[addon])
+
+		self.assertEqual(addon["item"]["amount"], 1999)
 
 
 class TestRazorpayFetch(IntegrationTestCase):
