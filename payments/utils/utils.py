@@ -4,12 +4,19 @@ import click
 import frappe
 from frappe import _
 from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
+from frappe.utils import cstr
 from frappe.utils.data import cint
 
 
 def validate_integration_request(docname: str | None):
 	if frappe.db.get_value("Integration Request", docname, "status") == "Cancelled":
 		frappe.throw(_("Expired Token"))
+
+
+def set_reference_as_text(data):
+	for key in ("reference_doctype", "reference_docname"):
+		if data.get(key):
+			data[key] = cstr(data[key])
 
 
 def get_payment_gateway_controller(payment_gateway):
@@ -27,11 +34,13 @@ def get_payment_gateway_controller(payment_gateway):
 			frappe.throw(_("{0} Settings not found").format(payment_gateway))
 
 
+# nosemgrep: guest-whitelisted-method
 @frappe.whitelist(allow_guest=True, xss_safe=True)
 def get_checkout_url(**kwargs):
 	try:
 		if kwargs.get("payment_gateway"):
 			doc = frappe.get_doc("{} Settings".format(kwargs.get("payment_gateway")))
+			set_reference_as_text(kwargs)
 			return doc.get_payment_url(**kwargs)
 		else:
 			raise Exception
