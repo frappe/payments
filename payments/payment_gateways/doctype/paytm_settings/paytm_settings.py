@@ -148,9 +148,11 @@ def finalize_request(order_id, transaction_response):
 	transaction_data = frappe._dict(json.loads(request.data))
 	redirect_to = transaction_data.get("redirect_to") or None
 	redirect_message = transaction_data.get("redirect_message") or None
+	parameters = {}
 
 	if transaction_response["STATUS"] == "TXN_SUCCESS":
 		if transaction_data.reference_doctype and transaction_data.reference_docname:
+			redirect_url = "payment-success"
 			custom_redirect_to = None
 			try:
 				custom_redirect_to = frappe.get_doc(
@@ -160,17 +162,23 @@ def finalize_request(order_id, transaction_response):
 			except Exception:
 				request.db_set("status", "Failed")
 				frappe.log_error(frappe.get_traceback())
+			else:
+				redirect_url = "/payment-success"
+				parameters = {
+					"doctype": transaction_data.reference_doctype,
+					"docname": transaction_data.reference_docname,
+				}
 
 			if custom_redirect_to:
 				redirect_to = custom_redirect_to
-
-			redirect_url = "payment-success"
 	else:
 		request.db_set("status", "Failed")
 		redirect_url = "payment-failed"
 
 	if redirect_to:
-		redirect_url += "?" + urlencode({"redirect_to": redirect_to})
+		parameters["redirect_to"] = redirect_to
+	if parameters:
+		redirect_url += "?" + urlencode(parameters)
 	if redirect_message:
 		redirect_url += "&" + urlencode({"redirect_message": redirect_message})
 
