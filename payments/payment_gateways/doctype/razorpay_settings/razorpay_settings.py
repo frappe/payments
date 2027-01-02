@@ -72,7 +72,7 @@ from frappe.integrations.utils import (
 	make_get_request,
 	make_post_request,
 )
-from frappe.model.document import Document
+from frappe.model.document import Document, get_controller
 from frappe.utils import call_hook_method, cint, get_timestamp, get_url
 
 from payments.utils import create_payment_gateway
@@ -574,13 +574,14 @@ def get_api_key():
 	return controller.api_key
 
 
+# nosemgrep: guest-whitelisted-method
 @frappe.whitelist(allow_guest=True)
-def get_order(doctype, docname):
+def get_order(doctype: str, docname: str | int):
 	# Order returned to be consumed by razorpay.js
-	doc = frappe.get_doc(doctype, docname)
 	try:
 		# Do not use run_method here as it fails silently
-		return doc.get_razorpay_order()
+		get_razorpay_order = get_controller(doctype).get_razorpay_order
+		return get_razorpay_order(frappe.get_doc(doctype, docname))
 	except AttributeError:
 		frappe.log_error(frappe.get_traceback(), _("Controller method get_razorpay_order missing"))
 		frappe.throw(_("Could not create Razorpay order. Please contact Administrator"))
