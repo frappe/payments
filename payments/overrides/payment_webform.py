@@ -30,7 +30,7 @@ class PaymentWebForm(WebForm):
 			if self.amount_based_on_field:
 				amount = doc.get(self.amount_field)
 
-			if amount is None or Decimal(amount) <= 0:
+			if not amount or Decimal(amount) <= 0:
 				return frappe.utils.get_url(self.success_url or self.route)
 
 			payment_details = {
